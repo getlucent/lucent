@@ -64,38 +64,7 @@ namespace Lucent
             header.Children.Add(compare);
             stack.Children.Add(header);
 
-            var monitors = new WrapPanel { Margin = new Thickness(0, 26, 0, 16) };
-            monitorCards=monitors;monitorModeLabels.Clear();
-            foreach (var display in displays)
-            {
-                var monitor = display;
-                var mode = DisplayService.GetCurrentMode(monitor.DeviceName);
-                var card = Action("", () => SelectDisplay(monitor));
-                card.Tag = monitor;
-                card.Width=264;card.Height=68;card.Padding=new Thickness(16,7,14,7);
-                card.Margin=new Thickness(0,0,14,8);card.HorizontalContentAlignment=HorizontalAlignment.Stretch;
-                var row = new DockPanel();
-                var mark=new Border
-                {
-                    Width=22,Height=22,CornerRadius=new CornerRadius(11),Background=Brushes.White,VerticalAlignment=VerticalAlignment.Center,
-                    Child=new Viewbox {Width=12,Height=12,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Child=new Canvas {Width=20,Height=20,Children={new System.Windows.Shapes.Path {Data=Geometry.Parse("M3,10.5 L8,15.5 L17,5"),Stroke=Brushes.Black,StrokeThickness=3.2,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round}}}}
-                    };
-                DockPanel.SetDock(mark,Dock.Right);row.Children.Add(mark);
-                var monitorIcon=Art.Icon("Monitor",29);DockPanel.SetDock(monitorIcon,Dock.Left);row.Children.Add(monitorIcon);
-                var labels = new StackPanel { VerticalAlignment=VerticalAlignment.Center };
-                string name=monitor.MonitorName;
-                if(string.IsNullOrWhiteSpace(name)||name.StartsWith("Generic",StringComparison.OrdinalIgnoreCase))
-                    name="Display "+(displays.IndexOf(monitor)+1);
-                if(monitor.IsPrimary)name+=" · Primary";
-                labels.Children.Add(new TextBlock {Text=name,FontSize=17,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
-                var modeLabel=new TextBlock {Text=DisplayModeText(mode),FontSize=14};
-                monitorModeLabels[monitor]=modeLabel;
-                labels.Children.Add(modeLabel);
-                row.Children.Add(labels);card.ToolTip=monitor.ToString();card.Content=row;
-                StyleMonitorCard(card,monitor==selected);
-                monitors.Children.Add(card);
-            }
-            stack.Children.Add(monitors);
+            stack.Children.Add(MonitorCards("Video",new Thickness(0,26,0,16)));
 
             // The look controls on the left; quick looks and eye breaks fill the space on the right.
             var main = new StackPanel();
@@ -169,6 +138,46 @@ namespace Lucent
                 stack.Children.Add(recover);
             }
             return stack;
+        }
+        // The displays as cards (icon, name, what it is doing, a tick on the chosen one). Color and Display show the same cards and the same choice;
+        // each page keeps its own set, so a page built again replaces only its own.
+        readonly Dictionary<string,WrapPanel> monitorCardSets=new Dictionary<string,WrapPanel>();
+        readonly Dictionary<string,List<KeyValuePair<DisplayInfo,TextBlock>>> monitorModeLabels=new Dictionary<string,List<KeyValuePair<DisplayInfo,TextBlock>>>();
+        WrapPanel MonitorCards(string page,Thickness margin)
+        {
+            var monitors = new WrapPanel { Margin = margin };
+            var labelsOfPage=new List<KeyValuePair<DisplayInfo,TextBlock>>();
+            monitorCardSets[page]=monitors;monitorModeLabels[page]=labelsOfPage;
+            foreach (var display in displays)
+            {
+                var monitor = display;
+                var mode = DisplayService.GetCurrentMode(monitor.DeviceName);
+                var card = Action("", () => SelectDisplay(monitor));
+                card.Tag = monitor;
+                card.Width=264;card.Height=68;card.Padding=new Thickness(16,7,14,7);
+                card.Margin=new Thickness(0,0,14,8);card.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+                var row = new DockPanel();
+                var mark=new Border
+                {
+                    Width=22,Height=22,CornerRadius=new CornerRadius(11),Background=Brushes.White,VerticalAlignment=VerticalAlignment.Center,
+                    Child=new Viewbox {Width=12,Height=12,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Child=new Canvas {Width=20,Height=20,Children={new System.Windows.Shapes.Path {Data=Geometry.Parse("M3,10.5 L8,15.5 L17,5"),Stroke=Brushes.Black,StrokeThickness=3.2,StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,StrokeLineJoin=PenLineJoin.Round}}}}
+                    };
+                DockPanel.SetDock(mark,Dock.Right);row.Children.Add(mark);
+                var monitorIcon=Art.Icon("Monitor",29);DockPanel.SetDock(monitorIcon,Dock.Left);row.Children.Add(monitorIcon);
+                var labels = new StackPanel { VerticalAlignment=VerticalAlignment.Center };
+                string name=monitor.MonitorName;
+                if(string.IsNullOrWhiteSpace(name)||name.StartsWith("Generic",StringComparison.OrdinalIgnoreCase))
+                    name="Display "+(displays.IndexOf(monitor)+1);
+                if(monitor.IsPrimary)name+=" · Primary";
+                labels.Children.Add(new TextBlock {Text=name,FontSize=17,FontWeight=FontWeights.SemiBold,TextTrimming=TextTrimming.CharacterEllipsis});
+                var modeLabel=new TextBlock {Text=DisplayModeText(mode),FontSize=14};
+                labelsOfPage.Add(new KeyValuePair<DisplayInfo,TextBlock>(monitor,modeLabel));
+                labels.Children.Add(modeLabel);
+                row.Children.Add(labels);card.ToolTip=monitor.ToString();card.Content=row;
+                StyleMonitorCard(card,monitor==selected);
+                monitors.Children.Add(card);
+            }
+            return monitors;
         }
         void StyleMonitorCard(Button card, bool active)
         {

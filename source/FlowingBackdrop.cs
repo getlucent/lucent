@@ -24,7 +24,9 @@ namespace Lucent
         // pools of light and shadow so even a flat cover moves.
         static readonly double[] PlayerScale={2.0,2.3,1.8},PlayerStrength={.95,.5,.4},PlayerTurn={170,110,80},PlayerSlide={.06,.07,.06},PlayerPace={22,17,13};
         bool player;
-        internal bool Player {get{return player;}set{if(value==player)return;player=value;Background=new SolidColorBrush(value?Color.FromRgb(5,5,6):Color.FromRgb(13,13,16));grain.Visibility=value?Visibility.Visible:Visibility.Collapsed;Fit();Rebuild();}}
+        internal bool Player {get{return player;}set{if(value==player)return;player=value;Background=new SolidColorBrush(value?Color.FromRgb(5,5,6):Color.FromRgb(13,13,16));Fit();Rebuild();}}
+        // (Off now: the color fields carry their own faint nudge before they are rounded, see Level. This regular 8 by 8 pattern, laid over the finished
+        // picture, drew a faint grid of lines in the darkest colors, its darkest dot falling in the same column every 8 pixels.)
         // A very fine grain over the finished picture: dark, slowly changing colors are drawn in 8-bit steps, and the steps show as faint blocks (a pixelated mist);
         // a fine dither breaks them up without reading as texture.
         readonly Border grain=new Border {Background=MakeGrain(),IsHitTestVisible=false,Visibility=Visibility.Collapsed};
@@ -114,6 +116,9 @@ namespace Lucent
         internal ColorSync Sync;
         // How colorful the colors are made (0: the usual amount of the players); the app asks for more.
         internal double Chroma;
+        // How many color blobs the players' background is made of: the cover is read on a grid this many pixels across before it is softened.
+        // The mini player keeps 32; the app's background and the big player, many times bigger on screen, read it finer so their blobs are smaller.
+        internal int Detail=32;
         // True when new colors are being worked out (and the sync will hear from it).
         internal bool SetCover(BitmapSource cover)
         {
@@ -125,8 +130,8 @@ namespace Lucent
                 shown=-1;
                 return false;
             }
-            int mode=player?2:rich?1:0;double cap=LightCap,chroma=Chroma;int forRound=Sync==null?0:Sync.Round;
-            System.Threading.Tasks.Task.Run(()=>SmoothSet(cover,mode,cap,chroma)).ContinueWith(task=>
+            int mode=player?2:rich?1:0;double cap=LightCap,chroma=Chroma;int forRound=Sync==null?0:Sync.Round,detail=Detail;
+            System.Threading.Tasks.Task.Run(()=>SmoothSet(cover,mode,cap,chroma,detail)).ContinueWith(task=>
             {
                 if(task.Status!=System.Threading.Tasks.TaskStatus.RanToCompletion)return;
                 var small=task.Result;
@@ -161,12 +166,29 @@ namespace Lucent
         // no ringing: just soft color fields, however far the result is stretched.
         internal static BitmapSource Smooth(BitmapSource cover){return SmoothSet(cover)[0];}
         // Fine enough that stretching it across the window shows no faint diagonal bands (a small picture, enlarged, has them where its pixels meet).
-        const int Fine=512;
+        // The players' pictures are made twice as fine (1024): they fill the whole window, and each of their pixels then covers fewer pixels on screen.
+        [ThreadStatic]static int fine;
+        static int Fine{get{return fine>0?fine:512;}}
+        // The color fields are worked out in fractions and stored in whole 8-bit levels. Rounded plainly, a slow dark gradient is a few flat steps,
+        // and the screen (which blends the layers and rounds again) shows them as contour lines. Each value gets a faint random nudge before it is
+        // rounded (at most a level either way, too little to see), so the steps break up into an even spread instead of lines.
+        // The nudge comes from a quick mix of the pixel's place (the same every time, and cheap enough for the million pixels of a player's picture,
+        // where a random number generator took a good part of the time a new song's colors needed).
+        static byte Level(double value,uint seed)
+        {
+            uint h=seed*0x9E3779B1u;h^=h>>15;h*=0x2C1B3C6Du;h^=h>>12;h*=0x297A2D39u;h^=h>>15;
+            double v=Math.Round(value+((int)(h&0xFFFF)-(int)(h>>16))/65536.0);
+            return (byte)(v<0?0:v>255?255:v);
+        }
+        static uint Seed(int x,int y,int channel,int salt){return (uint)((((y*8191+x)*4+channel)*131)+salt*7919);}
         // Three different color fields from one cover, so the layers that cross each other do not all carry the same colors (which blends to one grey mist):
         // the cover's own colors, made more vivid; the same colors turned over, so they meet different ones; and soft glows of its
         // most colorful places.
         // The one background of every player: the same look, the same motion. (The mini player only changes how fast it moves, by its own setting.)
         internal static FlowingBackdrop ForPlayers(){return new FlowingBackdrop {Player=true,LightCap=185,Shade=.45,Lively=true,Speed=2.6,Travel=1.5,Rate=60};}
+        // The big player (in the app or in its own window): the same, with the smaller blobs of the app's background.
+        internal const int BigDetail=40;
+        internal static FlowingBackdrop ForBigPlayers(){var backdrop=ForPlayers();backdrop.Detail=BigDetail;return backdrop;}
         internal static BitmapSource[] SmoothSet(BitmapSource cover){return SmoothSet(cover,0,140);}
         // What drifts behind the app while nothing is playing (or the music's colors are off): a made-up "cover" of soft deep blue, indigo and teal on near-black,
         // so the window moves gently instead of sitting flat and black.
@@ -208,10 +230,11 @@ namespace Lucent
             return sunsetCover=bmp;
         }
         // Mode 0 is the plain background, 1 the rich one (the app), 2 the one of the players.
-        internal static BitmapSource[] SmoothSet(BitmapSource cover,int mode,double lightCap,double chroma=0)
+        internal static BitmapSource[] SmoothSet(BitmapSource cover,int mode,double lightCap,double chroma=0,int detail=32)
         {
             bool rich=mode==1;
-            int Coarse=mode==2?32:12;
+            int Coarse=mode==2?Math.Max(8,Math.Min(96,detail)):12;
+            fine=mode==2?1024:512;
             BitmapSource shrunk=new TransformedBitmap(cover,new ScaleTransform((double)Coarse/cover.PixelWidth,(double)Coarse/cover.PixelHeight));
             shrunk=new FormatConvertedBitmap(shrunk,PixelFormats.Bgra32,null,0);
             int width=shrunk.PixelWidth,height=shrunk.PixelHeight,stride=width*4;
@@ -227,10 +250,10 @@ namespace Lucent
                 // The same picture turned a quarter of the way, so the two copies show different parts of it where they cross.
                 var turned=new byte[source.Length];
                 for(int y=0;y<height;y++)for(int x=0;x<width;x++)Array.Copy(source,(y*width+x)*4,turned,(x*height+(height-1-y))*4,4);
-                return new[]{Spread(source,width,height),Spread(turned,height,width),Blobs(source,width,height,1,true)};
+                return new[]{Spread(source,width,height,1),Spread(turned,height,width,2),Blobs(source,width,height,1,true)};
             }
-            if(rich)return new[]{Spread(source,width,height),Blobs(source,width,height,1,false),Blobs(source,width,height,0,false)};
-            return new[]{Spread(source,width,height),Spread(moved,width,height),Glows(source,width,height)};
+            if(rich)return new[]{Spread(source,width,height,1),Blobs(source,width,height,1,false),Blobs(source,width,height,0,false)};
+            return new[]{Spread(source,width,height,1),Spread(moved,width,height,2),Glows(source,width,height)};
         }
         // More color and a wider range of light: a cover of soft colors would otherwise drift as one pale haze.
         static void Vivid(byte[] pixels,double cap,double chroma,double contrast,double floor,bool deep)
@@ -295,25 +318,30 @@ namespace Lucent
                     colors.Add(LimitLight(tone,140));strengths.Add(gentle?(lighten?.4:.55):(lighten?.6:.7));
                 }
             }
-            int n=colors.Count;var cx=new double[n];var cy=new double[n];var sigma=new double[n];
+            int n=colors.Count,F=Fine,salt=10+kind;var cx=new double[n];var cy=new double[n];var sigma=new double[n];
             for(int k=0;k<n;k++)
             {
                 double angle=k*2.399963+kind*1.1,radius=.10+.055*((k*3+kind)%5);
-                cx[k]=(.5+radius*Math.Cos(angle))*Fine;cy[k]=(.5+radius*Math.Sin(angle))*Fine;sigma[k]=(.11+.02*((k+kind)%3))*Fine;
+                cx[k]=(.5+radius*Math.Cos(angle))*F;cy[k]=(.5+radius*Math.Sin(angle))*F;sigma[k]=(.11+.02*((k+kind)%3))*F;
             }
-            var output=new byte[Fine*Fine*4];
-            for(int y=0;y<Fine;y++)for(int x=0;x<Fine;x++)
+            var output=new byte[F*F*4];
+            // Row by row on all of the processor's cores.
+            System.Threading.Tasks.Parallel.For(0,F,y=>
             {
-                double red=0,green=0,blue=0,alpha=0;
-                for(int k=0;k<n;k++)
+                for(int x=0;x<F;x++)
                 {
-                    double w=Math.Exp(-((x-cx[k])*(x-cx[k])+(y-cy[k])*(y-cy[k]))/(2*sigma[k]*sigma[k]))*strengths[k];
-                    red=red*(1-w)+colors[k][0]*w;green=green*(1-w)+colors[k][1]*w;blue=blue*(1-w)+colors[k][2]*w;alpha+=w*(1-alpha);
+                    double red=0,green=0,blue=0,alpha=0;
+                    for(int k=0;k<n;k++)
+                    {
+                        double w=Math.Exp(-((x-cx[k])*(x-cx[k])+(y-cy[k])*(y-cy[k]))/(2*sigma[k]*sigma[k]))*strengths[k];
+                        red=red*(1-w)+colors[k][0]*w;green=green*(1-w)+colors[k][1]*w;blue=blue*(1-w)+colors[k][2]*w;alpha+=w*(1-alpha);
+                    }
+                    int to=(y*F+x)*4;
+                    byte a=Level(255*alpha,Seed(x,y,3,salt));
+                    output[to]=Math.Min(a,Level(blue,Seed(x,y,0,salt)));output[to+1]=Math.Min(a,Level(green,Seed(x,y,1,salt)));output[to+2]=Math.Min(a,Level(red,Seed(x,y,2,salt)));output[to+3]=a;
                 }
-                int to=(y*Fine+x)*4;
-                output[to]=(byte)Math.Min(255,blue);output[to+1]=(byte)Math.Min(255,green);output[to+2]=(byte)Math.Min(255,red);output[to+3]=(byte)Math.Min(255,255*alpha);
-            }
-            var pools=BitmapSource.Create(Fine,Fine,96,96,PixelFormats.Pbgra32,null,output,Fine*4);
+            });
+            var pools=BitmapSource.Create(F,F,96,96,PixelFormats.Pbgra32,null,output,F*4);
             pools.Freeze();
             return pools;
         }
@@ -342,8 +370,9 @@ namespace Lucent
                 if(bestX<0)break;
                 places.Add(new[]{bestX,bestY});
             }
-            var output=new byte[Fine*Fine*4];
-            double sigma=Fine*.22;
+            int F=Fine;
+            var output=new byte[F*F*4];
+            double sigma=F*.22;
             var tones=new double[places.Count][];
             for(int k=0;k<places.Count;k++){int at=places[k][1]*stride+places[k][0]*4;tones[k]=new double[]{source[at+2],source[at+1],source[at]};}
             // A flat cover (every glow nearly the same hue) gets neighbors on the color wheel, a little lighter and darker, so there is always something to see moving.
@@ -359,21 +388,28 @@ namespace Lucent
                 lit[k]=Math.Min(1,top/150);
                 double luma=tones[k][0]*.2126+tones[k][1]*.7152+tones[k][2]*.0722;
                 if(luma>125)for(int c=0;c<3;c++)tones[k][c]*=125/luma;
-            }            for(int y=0;y<Fine;y++)for(int x=0;x<Fine;x++)
-            {
-                double total=0,red=0,green=0,blue=0;
-                foreach(var place in places)
-                {
-                    double cx=(place[0]+.5)*Fine/width,cy=(place[1]+.5)*Fine/height,weight=Math.Exp(-((x-cx)*(x-cx)+(y-cy)*(y-cy))/(2*sigma*sigma))*lit[places.IndexOf(place)];
-                    var tone=tones[places.IndexOf(place)];
-                    total+=weight;blue+=weight*tone[2];green+=weight*tone[1];red+=weight*tone[0];
-                }
-                double mix=Math.Min(1,total);
-                if(total>0){blue/=total;green/=total;red/=total;}
-                int to=(y*Fine+x)*4;
-                output[to]=(byte)(blue*mix);output[to+1]=(byte)(green*mix);output[to+2]=(byte)(red*mix);output[to+3]=(byte)(255*mix);
             }
-            var glows=BitmapSource.Create(Fine,Fine,96,96,PixelFormats.Pbgra32,null,output,Fine*4);
+            int count=places.Count;var px=new double[count];var py=new double[count];
+            for(int k=0;k<count;k++){px[k]=(places[k][0]+.5)*F/width;py[k]=(places[k][1]+.5)*F/height;}
+            System.Threading.Tasks.Parallel.For(0,F,y=>
+            {
+                for(int x=0;x<F;x++)
+                {
+                    double total=0,red=0,green=0,blue=0;
+                    for(int k=0;k<count;k++)
+                    {
+                        double weight=Math.Exp(-((x-px[k])*(x-px[k])+(y-py[k])*(y-py[k]))/(2*sigma*sigma))*lit[k];
+                        var tone=tones[k];
+                        total+=weight;blue+=weight*tone[2];green+=weight*tone[1];red+=weight*tone[0];
+                    }
+                    double mix=Math.Min(1,total);
+                    if(total>0){blue/=total;green/=total;red/=total;}
+                    int to=(y*F+x)*4;
+                    byte a=Level(255*mix,Seed(x,y,3,20));
+                    output[to]=Math.Min(a,Level(blue*mix,Seed(x,y,0,20)));output[to+1]=Math.Min(a,Level(green*mix,Seed(x,y,1,20)));output[to+2]=Math.Min(a,Level(red*mix,Seed(x,y,2,20)));output[to+3]=a;
+                }
+            });
+            var glows=BitmapSource.Create(F,F,96,96,PixelFormats.Pbgra32,null,output,F*4);
             glows.Freeze();
             return glows;
         }
@@ -391,34 +427,41 @@ namespace Lucent
             switch((int)(h/60)%6){case 0:r=c;g=x;break;case 1:r=x;g=c;break;case 2:g=c;b=x;break;case 3:g=x;b=c;break;case 4:r=x;b=c;break;default:r=c;b=x;break;}
             return new[]{(r+m)*255,(g+m)*255,(b+m)*255};
         }
-        static BitmapSource Spread(byte[] source,int width,int height)
+        // The B-spline is worked out in two passes, across and then down (it is the same spline both ways), instead of 16 pixels for every pixel:
+        // first each row of the small picture is spread across to full width, then the full-width rows are spread down.
+        static BitmapSource Spread(byte[] source,int width,int height,int salt)
         {
-            int stride=width*4;
-            var output=new byte[Fine*Fine*4];
-            var across=new double[Fine][];var acrossStart=new int[Fine];
-            for(int x=0;x<Fine;x++){double u=(x+.5)*width/Fine-.5;int u0=(int)Math.Floor(u);across[x]=Spline(u-u0);acrossStart[x]=u0;}
-            for(int y=0;y<Fine;y++)
+            int stride=width*4,F=Fine;
+            var start=new int[F];var across=new double[F*4];
+            for(int x=0;x<F;x++){double u=(x+.5)*width/F-.5;int u0=(int)Math.Floor(u);var s=Spline(u-u0);start[x]=u0;for(int i=0;i<4;i++)across[x*4+i]=s[i];}
+            var rows=new double[height][];
+            for(int sy=0;sy<height;sy++)
             {
-                double v=(y+.5)*height/Fine-.5;int v0=(int)Math.Floor(v);double[] wv=Spline(v-v0);
-            for(int x=0;x<Fine;x++)
-            {
-                int u0=acrossStart[x];double[] wu=across[x];
-                double blue=0,green=0,red=0;
-                for(int j=0;j<4;j++)
-                for(int i=0;i<4;i++)
+                var row=rows[sy]=new double[F*3];
+                for(int x=0;x<F;x++)
                 {
-                    int sx=Math.Max(0,Math.Min(width-1,u0-1+i)),sy=Math.Max(0,Math.Min(height-1,v0-1+j));
-                    double weight=wu[i]*wv[j];int at=sy*stride+sx*4;
-                    blue+=source[at]*weight;green+=source[at+1]*weight;red+=source[at+2]*weight;
+                    double blue=0,green=0,red=0;
+                    for(int i=0;i<4;i++)
+                    {
+                        int sx=Math.Max(0,Math.Min(width-1,start[x]-1+i)),at=sy*stride+sx*4;double w=across[x*4+i];
+                        blue+=source[at]*w;green+=source[at+1]*w;red+=source[at+2]*w;
+                    }
+                    row[x*3]=blue;row[x*3+1]=green;row[x*3+2]=red;
                 }
-                int to=(y*Fine+x)*4;
-                output[to]=(byte)Math.Max(0,Math.Min(255,Math.Round(blue)));
-                output[to+1]=(byte)Math.Max(0,Math.Min(255,Math.Round(green)));
-                output[to+2]=(byte)Math.Max(0,Math.Min(255,Math.Round(red)));
-                output[to+3]=255;
             }
-            }
-            var result=BitmapSource.Create(Fine,Fine,96,96,PixelFormats.Bgra32,null,output,Fine*4);
+            var output=new byte[F*F*4];
+            System.Threading.Tasks.Parallel.For(0,F,y=>
+            {
+                double v=(y+.5)*height/F-.5;int v0=(int)Math.Floor(v);double[] wv=Spline(v-v0);
+                double[] r0=rows[Math.Max(0,Math.Min(height-1,v0-1))],r1=rows[Math.Max(0,Math.Min(height-1,v0))],r2=rows[Math.Max(0,Math.Min(height-1,v0+1))],r3=rows[Math.Max(0,Math.Min(height-1,v0+2))];
+                for(int x=0;x<F;x++)
+                {
+                    int k=x*3,to=(y*F+x)*4;
+                    for(int c=0;c<3;c++)output[to+c]=Level(r0[k+c]*wv[0]+r1[k+c]*wv[1]+r2[k+c]*wv[2]+r3[k+c]*wv[3],Seed(x,y,c,salt));
+                    output[to+3]=255;
+                }
+            });
+            var result=BitmapSource.Create(F,F,96,96,PixelFormats.Bgra32,null,output,F*4);
             result.Freeze();
             return result;
         }

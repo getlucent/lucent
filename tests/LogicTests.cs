@@ -219,6 +219,8 @@ internal static class LogicTests
         HomeLayoutChecks();
         PaletteChecks();
         VisionChecks();
+        StretchChecks();
+        GameSessionChecks();
         Console.WriteLine("PASS: neutral/legacy-range/red-only/dim matrices, black-body red filter, crosshair rendering/styles/codes/migration, finite high-strength matrix, distinct icons, independent profile snapshots, atomic persistence and backup, system/Vanguard/game/lucent process protections and verified publisher checks, lazy effects lifecycle. No live color/audio/display writes were invoked.");
         string fixtureFolder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","ram-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(fixtureFolder);
         var start=new System.Diagnostics.ProcessStartInfo(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"lucent.ramfixture.exe"),"\""+fixtureFolder+"\""){UseShellExecute=false,CreateNoWindow=true,WindowStyle=System.Diagnostics.ProcessWindowStyle.Hidden};
@@ -237,6 +239,52 @@ internal static class LogicTests
         var head=new byte[8];int got=0;while(got<8){int n=s.Read(head,got,8-got);if(n<=0)throw new System.IO.EndOfStreamException();got+=n;}
         kind=BitConverter.ToInt32(head,0);var body=new byte[BitConverter.ToInt32(head,4)];got=0;while(got<body.Length){int n=s.Read(body,got,body.Length-got);if(n<=0)throw new System.IO.EndOfStreamException();got+=n;}
         return body;
+    }
+    // ---- The game session: launchers a game needs are never closed, the right power plan is picked, the session file keeps what to put back.
+    static void GameSessionChecks()
+    {
+        var chosen=new[]{"discord","steam","epic","spotify","riot-client","brave","xbox"};
+        var steamGame=GameLaunchers.ToClose(chosen,@"D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe");
+        Check(!steamGame.Contains("steam")&&steamGame.Contains("discord")&&steamGame.Contains("epic")&&steamGame.Contains("riot-client"),"Game session: Steam would be closed under a Steam game");
+        var riotGame=GameLaunchers.ToClose(chosen,@"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe");
+        Check(!riotGame.Contains("riot-client")&&riotGame.Contains("steam"),"Game session: the Riot Client would be closed under VALORANT");
+        var epicGame=GameLaunchers.ToClose(chosen,@"C:\Program Files\Epic Games\Fortnite\FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe");
+        Check(!epicGame.Contains("epic")&&epicGame.Contains("steam"),"Game session: Epic would be closed under an Epic game");
+        var xboxGame=GameLaunchers.ToClose(chosen,@"C:\XboxGames\Forza Horizon 5\Content\ForzaHorizon5.exe");
+        Check(!xboxGame.Contains("xbox"),"Game session: the Xbox app would be closed under a Game Pass game");
+        var unknown=GameLaunchers.ToClose(chosen,null);
+        Check(!unknown.Contains("steam")&&!unknown.Contains("epic")&&!unknown.Contains("riot-client")&&!unknown.Contains("xbox")&&unknown.Contains("discord")&&unknown.Contains("spotify")&&unknown.Contains("brave"),"Game session: with no path known, launchers must all stay open");
+        Check(GameLaunchers.ToClose(new[]{"discord","Discord","spotify"},"x").Count==2,"Game session: an app chosen twice is closed once");
+        // power plans
+        var plans=new System.Collections.Generic.List<PowerPlans.Plan>{new PowerPlans.Plan{Id=PowerPlans.Balanced,Name="Balanced"},new PowerPlans.Plan{Id=PowerPlans.HighPerformance,Name="High performance"},new PowerPlans.Plan{Id=PowerPlans.PowerSaver,Name="Power saver"}};
+        Check(PowerPlans.Fastest(plans).Id==PowerPlans.HighPerformance,"Game session: High performance is not picked");
+        var exitlag=new PowerPlans.Plan{Id=new Guid("6e0e3224-14e4-405a-b2c6-ffd43282917b"),Name="Ultimate Performance (ExitLag)"};plans.Add(exitlag);
+        Check(PowerPlans.Fastest(plans).Id==exitlag.Id,"Game session: an Ultimate plan a game tool added is not preferred");
+        plans.Add(new PowerPlans.Plan{Id=PowerPlans.UltimatePerformance,Name="Ultimate Performance"});
+        Check(PowerPlans.Fastest(plans).Id==PowerPlans.UltimatePerformance,"Game session: Windows' own Ultimate Performance is not picked first");
+        Check(PowerPlans.IsFast(exitlag)&&!PowerPlans.IsFast(plans[0])&&!PowerPlans.IsFast(plans[2])&&!PowerPlans.IsFast(new PowerPlans.Plan{Id=Guid.NewGuid(),Name="Balanced performance"}),"Game session: fast plans are not told apart");
+        Check(PowerPlans.Fastest(new System.Collections.Generic.List<PowerPlans.Plan>{new PowerPlans.Plan{Id=PowerPlans.Balanced,Name="Balanced"}})==null,"Game session: a PC with only Balanced must not get a plan");
+        // the session file
+        string folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","session-"+Guid.NewGuid().ToString("N"));
+        var state=new GameSessionState{Active=true,Game="VALORANT",Executable=@"C:\Riot Games\x.exe",PowerBefore=PowerPlans.Balanced.ToString(),PowerSet=PowerPlans.HighPerformance.ToString(),PowerChanged=true,ClosedApps=true,Closed=new System.Collections.Generic.List<string>{"discord","spotify"}};
+        state.Save(folder);var loaded=GameSessionState.Load(folder);
+        Check(loaded!=null&&loaded.Active&&loaded.PowerChanged&&loaded.PowerBefore==state.PowerBefore&&loaded.Closed.Count==2&&loaded.Game=="VALORANT","Game session: the session file does not keep what to put back");
+        GameSessionState.Clear(folder);Check(GameSessionState.Load(folder)==null,"Game session: the session file was not cleared");
+        // the real power API answers (read only)
+        Check(PowerPlans.List().Count>0&&PowerPlans.Active()!=Guid.Empty,"Game session: Windows' power plans could not be read");
+        Console.WriteLine("PASS: game session: launchers kept for Steam/Riot/Epic/Xbox games and unknown paths, fastest plan picked (Ultimate, tool plans, High, none), session file, power plans read.");
+    }
+    // ---- Window stretch: the shape of the stretched window and the looks under the slider (nothing here touches a window or the screen).
+    static void StretchChecks()
+    {
+        // the window's width for a stretch: screen width / stretch, even, kept between no stretch and twice as wide
+        Check(StretchShape.Width(1920,4/3.0)==1440&&StretchShape.Width(1920,1)==1920&&StretchShape.Width(1920,.5)==1920&&StretchShape.Width(1920,9)==960&&StretchShape.Width(2560,4/3.0)==1920,"Window stretch: the window's width is wrong");
+        Check(StretchShape.Width(1920,1.111)%2==0&&StretchShape.Width(1920,1.4222)==1350,"Window stretch: the width is not even");
+        // the slider value for a resolution's look, and back
+        Check(Math.Abs(StretchShape.ForResolution(1440,1080,1920,1080)-4/3.0)<1e-9&&Math.Abs(StretchShape.ForResolution(1280,960,1920,1080)-4/3.0)<1e-9&&Math.Abs(StretchShape.ForResolution(1920,1080,1920,1080)-1)<1e-9,"Window stretch: a resolution does not give the right stretch");
+        Check(StretchShape.Width(1920,StretchShape.ForResolution(1280,1024,1920,1080))==1350&&StretchShape.Width(1920,StretchShape.ForResolution(1680,1050,1920,1080))==1728,"Window stretch: 5:4 and 16:10 do not look right on a 16:9 screen");
+        Check(StretchShape.AsResolution(4/3.0,1920,1080)=="1440 "+(char)0xd7+" 1080","Window stretch: the look is not shown as a resolution");
+        Console.WriteLine("PASS: window stretch: window widths, resolution looks to slider values and back.");
     }
     // ---- Home layout: the standard layout, and a damaged or partial saved layout can never lose or double a card.
     static void HomeLayoutChecks()

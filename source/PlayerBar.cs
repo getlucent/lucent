@@ -331,7 +331,14 @@ namespace Lucent
         {
             readonly double damping,stiffness;
             internal SpringEase(double damping,double stiffness){this.damping=damping;this.stiffness=stiffness;EasingMode=EasingMode.EaseIn;}
+            // The spring is scaled so it lands exactly on its end value: left as it is it stopped a fraction short (99.6%), and the full-window player
+            // ended a few pixels smaller than the window, leaving a dark line along its top and right edges.
             protected override double EaseInCore(double t)
+            {
+                if(t>=1)return 1;
+                return Spring(t)/Spring(1);
+            }
+            double Spring(double t)
             {
                 double zeta=Math.Max(.1,Math.Min(1,damping)),omega=9.5*stiffness;
                 if(zeta>=.999)return 1-(1+omega*t)*Math.Exp(-omega*t);

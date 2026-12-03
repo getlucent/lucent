@@ -17,7 +17,7 @@ namespace Lucent
     {
         internal readonly PlayerCore Core;
         // The same lively drift as the mini player (which is just right), a little further and faster since the window is bigger.
-        internal readonly FlowingBackdrop Backdrop=FlowingBackdrop.ForPlayers();
+        internal readonly FlowingBackdrop Backdrop=FlowingBackdrop.ForBigPlayers();
         readonly ArtistBadge artistPicture=new ArtistBadge(22);
         internal ArtistBadge ArtistPicture {get{return artistPicture;}}
         internal void RefreshArtistPicture(){var track=Core.Track;artistPicture.Show(track==null?null:track.Artist,!offline&&ArtistPictures.Enabled());}
@@ -177,9 +177,10 @@ namespace Lucent
             lyricsOn=!lyricsOn;
             LyricsChanged(lyricsOn);
             ShowLyricsButton();
-            lyricsSong=null;
-            if(lyricsOn)LoadLyrics();
-            else{lyricsToken++;lyricsView.Clear();}
+            // The lyrics are kept while switched off (and those of a new song are built ahead, see Prefetch): switching them on again only shows them.
+            // (Building every line on the click held the first step of the slide back for a moment, and the slide then rushed to catch up.)
+            if(lyricsOn){LoadLyrics();lyricsView.Settle(Core.progressValue);}
+            else lyricsToken++;
             ApplyLayout(true);
         }
         // With lyrics on, the player takes the left part of the window and the lyrics the rest. A narrow window keeps just the player.
@@ -191,13 +192,16 @@ namespace Lucent
             double area=show?ActualWidth*.44:ActualWidth;
             FitCover(new Size(area,ActualHeight));
             var margin=new Thickness(Math.Max(0,(area-column.Width)/2),0,0,0);
-            lyricsView.Width=Math.Max(0,ActualWidth-area-40);
+            // Always the width the lyrics have when shown, also while hidden: lyrics laid out ahead at the width of no room (0) had to be laid out and drawn
+            // again, every line, the moment they were switched on.
+            lyricsView.Width=ActualWidth>=900?Math.Max(0,ActualWidth*.56-40):Math.Max(0,ActualWidth-area-40);
             lyricsView.Margin=new Thickness(0,64,40,36);
             if(animate&&IsVisible)
             {
-                // Moved as pictures while it slides (the cover's soft shadow and the lyrics are costly to draw again at every step).
-                column.CacheMode=new BitmapCache();lyricsView.CacheMode=new BitmapCache();
-                if(layoutSettle==null){layoutSettle=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(420)};layoutSettle.Tick+=(s,e)=>{layoutSettle.Stop();column.CacheMode=null;lyricsView.CacheMode=null;};}
+                // The column is moved as a picture while it slides (the cover's soft shadow is costly to draw again at every step). The lyrics only fade and
+                // each line already keeps its own picture: a second picture of the whole list had to be drawn on the click, before the slide could start.
+                column.CacheMode=new BitmapCache();
+                if(layoutSettle==null){layoutSettle=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(420)};layoutSettle.Tick+=(s,e)=>{layoutSettle.Stop();column.CacheMode=null;};}
                 layoutSettle.Stop();layoutSettle.Start();
             }
             if(animate&&IsVisible)column.BeginAnimation(MarginProperty,new ThicknessAnimation(margin,TimeSpan.FromMilliseconds(320)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
@@ -211,8 +215,48 @@ namespace Lucent
                 return;
             }
             var fade=new DoubleAnimation(lyricsView.Opacity,0,TimeSpan.FromMilliseconds(animate&&IsVisible?160:1));
-            fade.Completed+=(s,e)=>{if(!lyricsVisible)lyricsView.Visibility=Visibility.Collapsed;};
+            // Hidden, not collapsed: still laid out (so showing it again has nothing to lay out), just not drawn.
+            fade.Completed+=(s,e)=>{if(!lyricsVisible)lyricsView.Visibility=Visibility.Hidden;};
             lyricsView.BeginAnimation(OpacityProperty,fade);
+        }
+        // While the player is open with lyrics off, the playing song's lyrics are looked up in the background, so switching them on shows them at once
+        // (looking them up only on the click took a moment, and the lyrics came in after the player had already slid over).
+        string prefetched;
+        void Prefetch()
+        {
+            var track=Core.Track;
+            if(offline||track==null||string.IsNullOrEmpty(track.Title))return;
+            string song=track.Title+"|"+track.Artist;
+            if(song==prefetched)return;
+            prefetched=song;
+            string title=track.Title,artist=track.Artist,key=track.Source+"|"+track.Title+"|"+track.Artist;double length=track.Duration;
+            Task.Run(()=>{try{return LyricsService.Find(title,artist,length);}catch(Exception){return null;}}).ContinueWith(task=>
+            {
+                var result=task.Result;
+                // Then built into the hidden lyrics view, when the app has a moment, so the click has nothing left to build.
+                try{Dispatcher.BeginInvoke(new Action(()=>PrepareLyrics(key,result)),System.Windows.Threading.DispatcherPriority.Background);}catch(Exception){}
+            });
+        }
+        void PrepareLyrics(string key,LyricsResult result)
+        {
+            var track=Core.Track;
+            if(lyricsOn||!open||result==null||track==null||key!=track.Source+"|"+track.Title+"|"+track.Artist||key==lyricsSong)return;
+            lyricsSong=key;lyricsToken++;
+            if(lyricsView.Visibility==Visibility.Collapsed){lyricsView.Opacity=0;lyricsView.Visibility=Visibility.Hidden;}
+            lyricsView.SetLyrics(result);
+            // Drawn once, unseen (all but see-through, for a few frames): the first drawing of the lines (their letters at this size, their pictures)
+            // is the slow part, and done here it is not waiting when lyrics are switched on.
+            lyricsView.Settle(Core.progressValue);
+            lyricsView.IsHitTestVisible=false;lyricsView.BeginAnimation(OpacityProperty,null);lyricsView.Opacity=.004;lyricsView.Visibility=Visibility.Visible;
+            int frames=0;EventHandler drawn=null;
+            drawn=(s,e)=>
+            {
+                if(++frames<4)return;
+                System.Windows.Media.CompositionTarget.Rendering-=drawn;
+                lyricsView.IsHitTestVisible=true;
+                if(!lyricsVisible){lyricsView.Visibility=Visibility.Hidden;lyricsView.Opacity=0;}
+            };
+            System.Windows.Media.CompositionTarget.Rendering+=drawn;
         }
         // Looks the playing song up once per song, and only while lyrics are switched on.
         void LoadLyrics()
@@ -230,6 +274,9 @@ namespace Lucent
             if(song==lyricsSong)return;
             lyricsSong=song;
             int token=++lyricsToken;
+            // Already looked up (while the player was open with lyrics off, see Prefetch): shown at once, with no "looking" step in between.
+            LyricsResult known;
+            if(!offline&&LyricsService.TryCached(track.Title,track.Artist,out known)){lyricsView.SetLyrics(known);lyricsView.Update(Core.progressValue);return;}
             lyricsView.ShowMessage("Looking for lyrics\u2026");
             if(offline)return;
             string title=track.Title,artist=track.Artist;double length=track.Duration;
@@ -282,7 +329,9 @@ namespace Lucent
             open=show;
             // While it opens or closes it is moved as one picture, and its drifting colors rest: drawing everything again at every step (the cover's soft shadow,
             // the lyrics, the colors) made it lag.
-            CacheMode=new BitmapCache();Backdrop.Hold(true);
+            // Opening, everything but the colors is moved as cached pictures and the colors keep drifting underneath (holding them made the background stop
+            // for the whole opening and start again after). Closing, it is one picture and the colors rest while it fades.
+            if(show){CacheMode=null;CacheLayers(true);Backdrop.Hold(false);}else{CacheLayers(false);CacheMode=new BitmapCache();Backdrop.Hold(true);}
             if(show)
             {
                 Visibility=Visibility.Visible;
@@ -353,9 +402,10 @@ namespace Lucent
             shape.BeginAnimation(RectangleGeometry.RadiusYProperty,round);
         }
         // Once the opening motion is over the player is drawn live again and its colors drift.
+        void CacheLayers(bool on){foreach(UIElement child in Children)if(!ReferenceEquals(child,Backdrop))child.CacheMode=on?new BitmapCache():null;}
         void SettleOpen(int ms)
         {
-            if(transitionSettle==null){transitionSettle=new System.Windows.Threading.DispatcherTimer();transitionSettle.Tick+=(s,e)=>{transitionSettle.Stop();if(open){CacheMode=null;Backdrop.Hold(false);}};}
+            if(transitionSettle==null){transitionSettle=new System.Windows.Threading.DispatcherTimer();transitionSettle.Tick+=(s,e)=>{transitionSettle.Stop();if(open){CacheMode=null;CacheLayers(false);Backdrop.Hold(false);}};}
             transitionSettle.Stop();transitionSettle.Interval=TimeSpan.FromMilliseconds(ms);transitionSettle.Start();
         }
         void ShowProgress()
@@ -366,6 +416,7 @@ namespace Lucent
                 if(playing==null?lyricsSong!=null:(playing.Source+"|"+playing.Title+"|"+playing.Artist)!=lyricsSong)LoadLyrics();
                 if(lyricsVisible)lyricsView.Update(Core.progressValue);
             }
+            else if(open)Prefetch();
             seek.Seekable=Core.canSeek;
             seek.SetFraction(Core.progressValue/Core.progressLength);
             if(seek.Dragging)return;

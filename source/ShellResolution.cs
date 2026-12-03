@@ -29,9 +29,8 @@ namespace Lucent
         {
             var stack=new StackPanel {Margin=new Thickness(0,16,0,5)};
             var title=Text(TabTitle("Resolution"),32,true);title.Margin=new Thickness(0,0,0,22);stack.Children.Add(Compactable(title,title));
-            var select=new ComboBox {ItemsSource=displays,SelectedItem=selected,Margin=new Thickness(0,0,0,16),MinHeight=42,FontSize=14,FontWeight=FontWeights.SemiBold,ItemTemplate=Design.TextTemplate(null)};
-            displaySelect=select;
-            stack.Children.Add(select);
+            // The displays as the same cards as on the Color page (they used to be a list showing the graphics card's name).
+            stack.Children.Add(MonitorCards("Resolution",new Thickness(0,0,0,16)));
             var modesPanel=new StackPanel();
             stack.Children.Add(modesPanel);
             Action refresh=null;
@@ -48,17 +47,13 @@ namespace Lucent
                 main.Children.Add(DisplayHero(modes,currentMode));
                 main.Children.Add(ResolutionChoices(modes,currentMode,refresh));
                 var aside=new StackPanel();
+                aside.Children.Add(StretchCard());
                 aside.Children.Add(BuildResolutionPair(modes,currentMode,refresh));
                 aside.Children.Add(BuildScaling(selected.DeviceName));
                 aside.Children.Add(CustomResolutionCard());
                 modesPanel.Children.Add(ResponsiveColumns(main,aside,1.55));
             };
             resolutionRefresh=refresh;
-            select.SelectionChanged+=(s,e)=>
-            {
-                var chosen=select.SelectedItem as DisplayInfo;
-                if(chosen!=null)SelectDisplay(chosen);
-            };
             refresh();
             return stack;
         }
@@ -240,8 +235,7 @@ namespace Lucent
         {
             if(display==null||ReferenceEquals(display,selected))return;
             selected=display;
-            if(displaySelect!=null&&!ReferenceEquals(displaySelect.SelectedItem,display))displaySelect.SelectedItem=display;
-            foreach(Button card in monitorCards.Children)StyleMonitorCard(card,ReferenceEquals(card.Tag,selected));
+            foreach(var set in monitorCardSets.Values)foreach(Button card in set.Children)StyleMonitorCard(card,ReferenceEquals(card.Tag,selected));
             displayStatus.Text=CurrentModeText();
             if(resolutionRefresh!=null)resolutionRefresh();
         }
@@ -262,7 +256,7 @@ namespace Lucent
                 RebuildDisplayPages(fresh);
                 return;
             }
-            foreach(var label in monitorModeLabels)label.Value.Text=DisplayModeText(DisplayService.GetCurrentMode(label.Key.DeviceName));
+            foreach(var page in monitorModeLabels.Values)foreach(var label in page)label.Value.Text=DisplayModeText(DisplayService.GetCurrentMode(label.Key.DeviceName));
             displayStatus.Text=CurrentModeText();
             if(resolutionRefresh!=null&&lastDisplaySignature!=DisplaySignature())resolutionRefresh();
             UpdateHome();
@@ -325,8 +319,7 @@ namespace Lucent
             }
         }
         Button displaySwitchField;
-        ComboBox displaySelect;WrapPanel monitorCards;Action resolutionRefresh;string lastDisplaySignature;
-        readonly Dictionary<DisplayInfo,TextBlock> monitorModeLabels=new Dictionary<DisplayInfo,TextBlock>();
+        Action resolutionRefresh;string lastDisplaySignature;
         void TogglePair()
         {
             if(selected==null)return;

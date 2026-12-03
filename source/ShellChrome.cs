@@ -612,6 +612,8 @@ namespace Lucent
             Panel.SetZIndex(gifShade,2);
             root.Children.Add(gifShade);
             paletteTimer.Tick+=async(s,e)=>await ReadAmbientMedia();
+            // A change the music app reports (a skip) is read at once for the colors too, instead of at the next look.
+            if(!TestMode)paletteSession.Changed+=()=>{try{Dispatcher.BeginInvoke(new Action(async()=>await ReadAmbientMedia()));}catch(Exception){}};
             Loaded+=(s,e)=>{if(!TestMode)paletteTimer.Start();};
             SizeChanged+=(s,e)=>SizeSettingsPanel();
             KeyDown+=(s,e)=>
@@ -748,7 +750,7 @@ namespace Lucent
         // The drifting colors of the artwork behind the app (the same motion as the mini player). They show while something is playing and the
         // setting is on; they only move while it is playing, and rest when it is paused, when the window is minimized or hidden.
         // The same colors as the players: the same cover, light, color and shade (only how fast it drifts differs), so the app, the bar and every player match.
-        readonly FlowingBackdrop flowBackdrop=new FlowingBackdrop {Player=true,LightCap=185,Lively=true,Speed=1.9,Travel=1.5,Shade=.45};
+        readonly FlowingBackdrop flowBackdrop=new FlowingBackdrop {Player=true,LightCap=185,Lively=true,Speed=1.9,Travel=1.5,Shade=.45,Detail=FlowingBackdrop.BigDetail};
         readonly Grid flowHost=new Grid {Visibility=Visibility.Collapsed,IsHitTestVisible=false};
         readonly SunsetBackdrop sunsetBackdrop=new SunsetBackdrop {Visibility=Visibility.Collapsed};
         BitmapSource flowCover;

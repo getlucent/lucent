@@ -79,7 +79,14 @@ namespace Lucent
             foreach(var button in new[]{previous,play,next,shuffle,repeat})button.Focusable=false;
             refresh.Tick+=async(s,e)=>await Read();
             host.IsVisibleChanged+=(s,e)=>UpdateProgressFrames();
+            // When the music app reports a change (a skip, say), the song is read at once: the regular look every 300 ms stays as a safety net.
+            if(!testMode)
+            {
+                var dispatcher=host.Dispatcher;
+                session.Changed+=()=>{try{dispatcher.BeginInvoke(new Action(async()=>{if(reading){readAgain=true;return;}await Read();}));}catch(Exception){}};
+            }
         }
+        bool readAgain;
         internal async Task Start()
         {
             stopped=false;
@@ -392,6 +399,8 @@ namespace Lucent
             {
                 reading=false;
             }
+            // A change reported while this read was under way: read again now, so the newest song is not left for the next regular look.
+            if(readAgain&&!stopped){readAgain=false;await Read();}
         }
         // Sends one request to the media app, then picks up its new state sooner than the regular refresh.
         async Task Send(Func<Task<bool>> request)

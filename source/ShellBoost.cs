@@ -48,6 +48,7 @@ namespace Lucent
         {
             var page=Page(TabTitle("Game Boost"),"Your memory and background apps. Review what to close, and keep what matters.");
             page.Children.Add(BuildMemoryDashboard());
+            page.Children.Add(GameSessionCard());
             var card=Section("Background apps","Heaviest first. Click apps to select them, then close them. Games, Vanguard, Windows, security and driver components stay protected.");
             page.Children.Add(card);
             var tools=new DockPanel {Margin=new Thickness(0,5,0,12)};

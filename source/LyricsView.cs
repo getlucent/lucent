@@ -116,6 +116,14 @@ namespace Lucent
             if(string.IsNullOrWhiteSpace(artist))return "";
             return Regex.Split(artist,@"\s*(?:,|&|;|\sfeat\.?\s|\sx\s|\swith\s)\s*",RegexOptions.IgnoreCase)[0].Trim();
         }
+        // The lyrics already looked up for this song, if any (false when they have not been looked up yet).
+        internal static bool TryCached(string title,string artist,out LyricsResult result)
+        {
+            result=null;
+            if(string.IsNullOrWhiteSpace(title))return false;
+            string key=((artist??"")+"|"+title).ToLowerInvariant();
+            lock(cache)return cache.TryGetValue(key,out result);
+        }
         internal static LyricsResult Find(string title,string artist,double duration)
         {
             if(string.IsNullOrWhiteSpace(title))return null;
@@ -299,6 +307,9 @@ namespace Lucent
             note.Text=text;
             note.Visibility=Visibility.Visible;
         }
+        // Moves to the place in the song at once, without the gliding scroll: for lyrics that were kept or built while hidden and are about to be shown,
+        // which otherwise scrolled all the way from where they were while they faded in.
+        internal void Settle(double seconds){Update(seconds);Follow(false);}
         internal void Clear()
         {
             Reset();

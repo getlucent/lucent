@@ -172,7 +172,12 @@ namespace Lucent
             // With a standard border behind the custom chrome (nothing of it is drawn), Windows plays its own animations for this window.
             WindowStyle=WindowStyle.SingleBorderWindow;
             ResizeMode=ResizeMode.CanResize;
-            SourceInitialized+=(s,e)=>WindowEdges.Round(this);
+            SourceInitialized+=(s,e)=>
+            {
+                WindowEdges.Round(this);
+                var source=HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
+                if(source!=null){source.AddHook(DropRegion);WindowBox box;if(WindowState!=WindowState.Maximized&&GetWindowRgnBox(source.Handle,out box)!=0)SetWindowRgn(source.Handle,IntPtr.Zero,true);}
+            };
             // Through November the Vice icon is on from the start, so Windows never sees the plain one first.
             Icon=!Preferences.SunsetIsSetting(DateTime.Now)?(ImageSource)System.Windows.Media.Imaging.BitmapDecoder.Create(new MemoryStream(ResolutionSwitcher.Brand.SunsetIco()),System.Windows.Media.Imaging.BitmapCreateOptions.None,System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames[0]:System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Lucent.ico")));
             InitializeMutablePalette();
@@ -218,6 +223,8 @@ namespace Lucent
                     SetupTray();
                     RegisterKeys();
                     profileTimer.Start();
+                    InitStretch();
+                    InitGameSession();
                     StartPlaytime();
                     PrepareQuickPanel();
                     ListenForDisplayChanges();
@@ -497,6 +504,26 @@ namespace Lucent
         internal double CurrentWindowRadius {get{return WindowState==WindowState.Normal?WindowRadius:0;}}
         [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]struct WindowBox{public int Left,Top,Right,Bottom;}
         [System.Runtime.InteropServices.DllImport("user32.dll")]static extern bool GetWindowRect(IntPtr window,out WindowBox box);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]static extern int GetWindowRgnBox(IntPtr window,out WindowBox box);
+        [System.Runtime.InteropServices.DllImport("user32.dll")]static extern int SetWindowRgn(IntPtr window,IntPtr region,bool redraw);
+        // WPF's window chrome clips the window with a region of its own after every resize. A window with a region is moved by Windows the slow way
+        // (dragging it felt like 60 frames a second next to other apps at the screen's rate) and loses the system's rounded corners. Out of full
+        // screen the window needs no clipping, so the region is taken off again whenever it comes back. (Maximized, it keeps the region that trims
+        // the edges hanging past the screen.)
+        bool regionCheck;
+        IntPtr DropRegion(IntPtr window,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
+        {
+            if(message==0x0047&&!regionCheck&&WindowState!=WindowState.Maximized)
+            {
+                regionCheck=true;
+                Dispatcher.BeginInvoke(new Action(()=>
+                {
+                    regionCheck=false;WindowBox box;
+                    if(WindowState!=WindowState.Maximized&&GetWindowRgnBox(window,out box)!=0)SetWindowRgn(window,IntPtr.Zero,true);
+                }),System.Windows.Threading.DispatcherPriority.Send);
+            }
+            return IntPtr.Zero;
+        }
         // Windows rounds the corners itself. A maximized window reaches a few pixels past the edges of the screen (its hidden resize border), so its contents
         // are drawn inside what can actually be seen.
         void ShapeWindow()
@@ -608,6 +635,8 @@ namespace Lucent
                 return;
             }
             closing=true;
+            CloseStretch();
+            CloseGameSession();
             Microsoft.Win32.SystemEvents.SessionEnding-=OnSessionEnding;
             foreach(var timer in new[]{paletteTimer,statusTimer,profileTimer,memoryTimer,zoomHoldTimer,saveTimer,effectTimer,playtimeTimer})timer.Stop();
             if(zoomEdgeTimer!=null){zoomEdgeTimer.Dispose();zoomEdgeTimer=null;}

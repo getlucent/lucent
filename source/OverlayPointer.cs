@@ -36,6 +36,8 @@ namespace Lucent
         sealed class Shape {public Bitmap Picture;public int HotX,HotY;}
         readonly Dictionary<IntPtr,Shape> shapes=new Dictionary<IntPtr,Shape>();
         IntPtr shown;Point placed=new Point(int.MinValue,0);bool showing;
+        // Where the pointer is drawn for where the mouse really is (window stretch draws it at its stretched place); null draws it where it is.
+        internal Func<Point,Point> Map;
 
         public OverlayPointer()
         {
@@ -64,7 +66,8 @@ namespace Lucent
             Shape shape;
             if(!shapes.TryGetValue(info.Cursor,out shape)){shape=Make(info.Cursor);shapes[info.Cursor]=shape;}
             if(shape==null){Conceal();return;}
-            var at=new Point(info.Where.X-shape.HotX,info.Where.Y-shape.HotY);
+            var where=Map==null?info.Where:Map(info.Where);
+            var at=new Point(where.X-shape.HotX,where.Y-shape.HotY);
             if(info.Cursor!=shown||!showing){Draw(shape.Picture,at);shown=info.Cursor;placed=at;}
             else if(at!=placed){SetWindowPos(Handle,new IntPtr(-1),at.X,at.Y,0,0,0x0001|0x0010);placed=at;}
             if(!showing){Show();showing=true;SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x0001|0x0002|0x0010|0x0040);}

@@ -131,6 +131,14 @@ namespace Lucent
         public static readonly DateTime SunsetSettingFrom=new DateTime(2026,12,1);
         public static bool SunsetIsSetting(DateTime today){return today>=SunsetSettingFrom;}
         public bool SunsetOn(DateTime today){return !SunsetIsSetting(today)||SunsetSwitchedOn;}
+        // Window stretch: how much wider a game's window is drawn (1 is none, 1.333 is a 4:3 look on a 16:9 screen), the programs stretched before, and
+        // whether those are stretched again by themselves when they come to the front.
+        public double StretchAmount=4/3.0;
+        public List<string> StretchPrograms=new List<string>();
+        public bool StretchAuto=false;
+        // The game session: when a game starts, the fastest power plan, freed memory and the chosen apps closed; all back when it closes.
+        public bool SessionOn=false,SessionPower=true,SessionCleanRam=true,SessionReopen=true;
+        public List<string> SessionCloseApps=new List<string>();
         // Off: Lucent does not read what is playing at all: no player bar, mini player or player, and no colors from the music.
         public bool MediaControls=true;
         // How strongly the artwork colors the app is one fixed amount (there is no setting for it): the colors stay calm, a little like the dark, warm look of a music app.

@@ -23,7 +23,7 @@ class FocusUiTests
  [STAThread]static int Main(string[] args)
  {
   var app=new Application();int exit=0;
-  app.Dispatcher.BeginInvoke(new Action(async()=>{try{if(args.Length>0&&args[0]=="sunset-cpu")await SunsetCpu();else if(args.Length>0&&args[0]=="shell-cpu")await ShellCpu();else if(args.Length>0&&args[0]=="sunset-shell-cpu")await SunsetShellCpu();else await Run();}catch(Exception error){Console.WriteLine("FAIL: "+error.Message);Console.WriteLine(error);exit=1;}finally{app.Shutdown();}}));app.Run();return exit;
+  app.Dispatcher.BeginInvoke(new Action(async()=>{try{if(args.Length>0&&args[0]=="sunset-cpu")await SunsetCpu();else if(args.Length>0&&args[0]=="shell-cpu")await ShellCpu();else if(args.Length>0&&args[0]=="sunset-shell-cpu")await SunsetShellCpu();else if(args.Length>0&&args[0]=="big-open")await BigOpen();else if(args.Length>0&&args[0]=="ui-busy")await UiBusy();else if(args.Length>0&&args[0]=="move-cost")await MoveCost();else if(args.Length>0&&args[0]=="player-bg")await PlayerBackground(args.Length>1?args[1]:"now",args.Length>2?int.Parse(args[2]):32);else if(args.Length>0&&args[0]=="big-lyrics")await BigLyrics(args.Length>1&&args[1]=="real");else if(args.Length>0&&args[0]=="lyrics-click")await LyricsOnClick();else if(args.Length>0&&args[0]=="colors-time")await ColorsTime();else if(args.Length>0&&args[0]=="session-live")await SessionLive();else if(args.Length>0&&args[0]=="stretch-live")await StretchLive(args.Skip(1).ToArray());else if(args.Length>0&&args[0]=="page-shot")await PageShot(args.Length>1?args[1]:"Resolution");else await Run();}catch(Exception error){Console.WriteLine("FAIL: "+error.Message);Console.WriteLine(error);exit=1;}finally{app.Shutdown();}}));app.Run();return exit;
  }
  static async Task Run()
  {
@@ -149,6 +149,316 @@ class FocusUiTests
   page.Visibility=Visibility.Visible;
   ((UIElement)Field(shell,"ambientBackdrop")).Visibility=Visibility.Collapsed;
   await measure("sunset, still colors hidden");
+  shell.Close();
+ }
+ // Opens the big player and notes, at every frame, how far its background has turned, whether it is still one cached picture, and whether the
+ // app's own backgrounds are put away, to find where its colors stop.
+ static async Task BigOpen()
+ {
+  StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus-big-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
+  var shell=new Shell(true){WindowStartupLocation=WindowStartupLocation.CenterScreen,Width=1180,Height=760,ShowActivated=false};shell.Show();
+  await Task.Delay(1200);
+  shell.SetMediaAvailable(true);await Task.Delay(300);
+  var bar=(PlayerBar)Field(shell,"playerBar");
+  var track=new MediaTrack{Title="Focus track",Artist="Focus artist",Source="Fixture",Playing=true,CanPause=true,CanPlay=true,CanNext=true,CanPrevious=true,CanSeek=true,Duration=200,Position=60};
+  bar.Core.SetTrack(track);
+  ((Button)Field(shell,"playerArrow")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Task.Delay(1000);
+  var view=(BigPlayerView)Field(shell,"bigPlayerView");var backdrop=view.Backdrop;
+  var turns=(RotateTransform[])Field(backdrop,"turns");
+  var cover=new WriteableBitmap(64,64,96,96,PixelFormats.Bgra32,null);var px=new byte[64*64*4];for(int i=0;i<px.Length;i+=4){px[i]=(byte)(i%251);px[i+1]=90;px[i+2]=(byte)(200-i%180);px[i+3]=255;}cover.WritePixels(new Int32Rect(0,0,64,64),px,256,0);
+  var log=new StringBuilder();var watch=System.Diagnostics.Stopwatch.StartNew();double last=0,lastAngle=double.NaN;int still=0;double longestStill=0,stillFrom=0,worstGap=0,worstAt=0;
+  EventHandler tick=(s,e)=>
+  {
+   double ms=watch.Elapsed.TotalMilliseconds,angle=turns[0].Angle;
+   if(ms-last>worstGap&&last>0){worstGap=ms-last;worstAt=ms;}
+   bool moved=double.IsNaN(lastAngle)||Math.Abs(angle-lastAngle)>1e-6;
+   if(!moved){if(still==0)stillFrom=last;still++;longestStill=Math.Max(longestStill,ms-stillFrom);}else still=0;
+   log.AppendLine(string.Format("{0,7:0.0} ms gap {1,5:0.0}  angle {2,9:0.0000} {3}  cached {4}  running {5}  covered {6}",ms,ms-last,angle,moved?"moves":"STILL",view.CacheMode!=null,backdrop.Running,Field(shell,"backdropsCovered")));
+   last=ms;lastAngle=angle;
+  };
+  ((Button)Field(shell,"bigPlayerButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  backdrop.SetCover(cover);
+  CompositionTarget.Rendering+=tick;await Task.Delay(2500);CompositionTarget.Rendering-=tick;
+  string output=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus");Directory.CreateDirectory(output);
+  File.WriteAllText(Path.Combine(output,"big-open.txt"),log.ToString());
+  var grow=(ScaleTransform)Field(view,"grow");
+  Check(Math.Abs(grow.ScaleX-1)<1e-6&&Math.Abs(grow.ScaleY-1)<1e-6,string.Format("The open big player fills the whole window (scale {0:0.0000} x {1:0.0000}), no dark line at its edges",grow.ScaleX,grow.ScaleY));
+  Check(longestStill<100,"The big player's colors keep moving while it opens (longest still "+longestStill.ToString("0")+" ms)");
+  Console.WriteLine(string.Format("Big player open: longest UI gap {0:0.0} ms at {1:0} ms; background longest still {2:0} ms",worstGap,worstAt,longestStill));
+  shell.Close();
+ }
+ // How busy the window's own thread is while the app sits still: the time spent in its work items, and how long the longest one takes.
+ // Windows moves a dragged window on this same thread, so the busier it is, the fewer moves it can make a second.
+ static async Task UiBusy()
+ {
+  StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus-busy-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
+  var shell=new Shell(true){WindowStartupLocation=WindowStartupLocation.CenterScreen,Width=1180,Height=760,ShowActivated=false};shell.Show();
+  await Task.Delay(2000);
+  var hooks=shell.Dispatcher.Hooks;var watch=System.Diagnostics.Stopwatch.StartNew();double busy=0,longest=0;int count=0;
+  var starts=new System.Collections.Generic.Dictionary<System.Windows.Threading.DispatcherOperation,double>();
+  System.Windows.Threading.DispatcherHookEventHandler started=(s,e)=>{starts[e.Operation]=watch.Elapsed.TotalMilliseconds;};
+  System.Windows.Threading.DispatcherHookEventHandler completed=(s,e)=>{double t;if(starts.TryGetValue(e.Operation,out t)){double d=watch.Elapsed.TotalMilliseconds-t;busy+=d;longest=Math.Max(longest,d);count++;starts.Remove(e.Operation);}};
+  Func<string,Task> measure=async name=>{busy=0;longest=0;count=0;hooks.OperationStarted+=started;hooks.OperationCompleted+=completed;double a=watch.Elapsed.TotalMilliseconds;await Task.Delay(3000);hooks.OperationStarted-=started;hooks.OperationCompleted-=completed;double span=watch.Elapsed.TotalMilliseconds-a;
+   Console.WriteLine(string.Format("{0,-30} thread busy {1,5:0.0}%  {2,5} items/s  longest {3,5:0.0} ms",name,busy*100/span,count*1000/span,longest));};
+  await measure("idle, no media");
+  shell.SetMediaAvailable(true);var bar=(PlayerBar)Field(shell,"playerBar");
+  bar.Core.SetTrack(new MediaTrack{Title="Focus track",Artist="Focus artist",Source="Fixture",Playing=true,CanPause=true,CanPlay=true,CanNext=true,CanPrevious=true,CanSeek=true,Duration=200,Position=60});
+  await Task.Delay(800);await measure("media, bar closed");
+  ((Button)Field(shell,"playerArrow")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Task.Delay(1000);
+  await measure("media, bar open");
+  shell.Close();
+ }
+ [System.Runtime.InteropServices.DllImport("user32.dll")]static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int cx,int cy,uint flags);
+ [System.Runtime.InteropServices.DllImport("user32.dll")]static extern int GetWindowRgnBox(IntPtr window,out RECT box);
+ struct RECT{public int Left,Top,Right,Bottom;}
+ // What one step of dragging costs: Windows moves a dragged window with one SetWindowPos per mouse move, on the window's own thread.
+ // Timed for Lucent's window and for plain windows, so the extra cost (if any) shows.
+ static async Task MoveCost()
+ {
+  Application.Current.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+  StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus-move-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
+  Func<Window,string,Task> time=async(window,name)=>
+  {
+   window.WindowStartupLocation=WindowStartupLocation.Manual;window.Left=100;window.Top=100;window.Width=1180;window.Height=760;window.ShowActivated=false;window.Show();
+   await Task.Delay(1500);
+   var handle=new System.Windows.Interop.WindowInteropHelper(window).Handle;RECT box;int region=GetWindowRgnBox(handle,out box);
+   var watch=new System.Diagnostics.Stopwatch();double worst=0;const int steps=400;
+   for(int i=0;i<steps;i++)
+   {
+    long a=System.Diagnostics.Stopwatch.GetTimestamp();
+    SetWindowPos(handle,IntPtr.Zero,100+(i%80),100+(i%40),0,0,0x0001|0x0004|0x0010); // no size, no z-order, no activate
+    double ms=(System.Diagnostics.Stopwatch.GetTimestamp()-a)*1000.0/System.Diagnostics.Stopwatch.Frequency;watch.Start();worst=Math.Max(worst,ms);watch.Stop();
+    if(i%20==0)await Task.Delay(1);
+   }
+   var all=new System.Collections.Generic.List<double>();
+   for(int i=0;i<steps;i++){long a=System.Diagnostics.Stopwatch.GetTimestamp();SetWindowPos(handle,IntPtr.Zero,100+(i%80),100+(i%40),0,0,0x0001|0x0004|0x0010);all.Add((System.Diagnostics.Stopwatch.GetTimestamp()-a)*1000.0/System.Diagnostics.Stopwatch.Frequency);}
+   all.Sort();
+   Console.WriteLine(string.Format("{0,-34} median {1,6:0.000} ms  90% {2,6:0.000} ms  worst {3,6:0.0} ms  region {4}",name,all[steps/2],all[steps*9/10],all.Max(),region==1?"none":region==2?"simple":region==3?"complex":"error"));
+   window.Close();await Task.Delay(300);
+  };
+  await time(new Window{Content=new Grid{Background=Brushes.Black}},"plain WPF window");
+  var chromed=new Window{Content=new Grid{Background=Brushes.Black}};
+  System.Windows.Shell.WindowChrome.SetWindowChrome(chromed,new System.Windows.Shell.WindowChrome{CaptionHeight=0,ResizeBorderThickness=new Thickness(5),CornerRadius=new CornerRadius(0),GlassFrameThickness=new Thickness(0)});
+  await time(chromed,"plain window + Lucent's chrome");
+  await time(new Shell(true),"Lucent (test mode)");
+  await time(new Shell(false),"Lucent (real, sunset moving)");
+  Application.Current.Shutdown();
+ }
+ // The players' background behind a black and white cover (hard shapes, like a photocopied collage), drawn at window size and saved twice:
+ // as it is, and with its dark tones stretched so any steps or lines in the gradients are easy to see.
+ static async Task PlayerBackground(string name,int detail)
+ {
+  const int C=600;var cover=new DrawingVisual();var rng=new Random(7);
+  using(var dc=cover.RenderOpen())
+  {
+   dc.DrawRectangle(Brushes.White,null,new Rect(0,0,C,C));
+   for(int i=0;i<14;i++){var g=new StreamGeometry();using(var s=g.Open()){double cx=rng.Next(C),cy=rng.Next(C),r=40+rng.Next(140);s.BeginFigure(new Point(cx+r,cy),true,true);for(int k=1;k<9;k++){double a=k*Math.PI*2/9,rr=r*(.5+rng.NextDouble());s.LineTo(new Point(cx+rr*Math.Cos(a),cy+rr*Math.Sin(a)),true,false);}}dc.DrawGeometry(Brushes.Black,null,g);}
+   for(int i=0;i<40;i++)dc.DrawLine(new Pen(Brushes.Black,2),new Point(rng.Next(C),rng.Next(C)),new Point(rng.Next(C),rng.Next(C)));
+  }
+  BitmapSource coverBitmap;
+  string songCover=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus","song-cover.png");
+  if(File.Exists(songCover)){var loaded=new BitmapImage();loaded.BeginInit();loaded.CacheOption=BitmapCacheOption.OnLoad;loaded.UriSource=new Uri(songCover);loaded.EndInit();loaded.Freeze();coverBitmap=loaded;}
+  else{var drawn=new RenderTargetBitmap(C,C,96,96,PixelFormats.Pbgra32);drawn.Render(cover);drawn.Freeze();coverBitmap=drawn;}
+  var backdrop=FlowingBackdrop.ForPlayers();backdrop.Speed=0;backdrop.Detail=detail;
+  var window=new Window{Width=1458,Height=765,Content=backdrop,WindowStyle=WindowStyle.None,ShowActivated=false,Left=-20000,Top=0};window.Show();
+  await Task.Delay(300);backdrop.SetCover(coverBitmap);await Until(()=>backdrop.Ready,5000);await Task.Delay(900);
+  int w=(int)backdrop.ActualWidth,h=(int)backdrop.ActualHeight;var shot=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);shot.Render(backdrop);
+  var px=new byte[w*h*4];shot.CopyPixels(px,w*4,0);
+  string output=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus");Directory.CreateDirectory(output);
+  Action<byte[],string> save=(data,file)=>{var e=new PngBitmapEncoder();e.Frames.Add(BitmapFrame.Create(BitmapSource.Create(w,h,96,96,PixelFormats.Pbgra32,null,data,w*4)));using(var f=File.Create(Path.Combine(output,file)))e.Save(f);};
+  save(px,"player-bg-"+name+".png");
+  var stretched=(byte[])px.Clone();int lo=255,hi=0;
+  for(int i=0;i<px.Length;i+=4){int v=px[i+1];if(v<lo)lo=v;if(v>hi)hi=v;}
+  int top=Math.Min(hi,lo+48);
+  for(int i=0;i<px.Length;i+=4)for(int c=0;c<3;c++)stretched[i+c]=(byte)Math.Max(0,Math.Min(255,(px[i+c]-lo)*255/Math.Max(1,top-lo)));
+  save(stretched,"player-bg-"+name+"-stretched.png");
+  // How many places a row steps by one level and then stays flat for a while: the visible lines.
+  int edges=0;for(int y=0;y<h;y+=4){int run=0,last=-1;for(int x=0;x<w;x++){int v=px[(y*w+x)*4+1];if(v==last)run++;else{if(run>=12&&last>=0&&Math.Abs(v-last)==1)edges++;run=0;last=v;}}}
+  Console.WriteLine(string.Format("{0}: levels {1}-{2}, flat steps (contour lines) {3}",name,lo,hi,edges));
+  // The same background with the cover where the big player shows it, as a preview of the player.
+  var preview=new DrawingVisual();
+  using(var dc=preview.RenderOpen())
+  {
+   dc.DrawImage(shot,new Rect(0,0,w,h));
+   double side=370,left=(w-side)/2,topEdge=87;
+   dc.PushOpacity(.35);dc.DrawRoundedRectangle(Brushes.Black,null,new Rect(left+4,topEdge+10,side,side),12,12);dc.Pop();
+   dc.PushClip(new RectangleGeometry(new Rect(left,topEdge,side,side),12,12));dc.DrawImage(coverBitmap,new Rect(left,topEdge,side,side));dc.Pop();
+  }
+  var previewShot=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);previewShot.Render(preview);
+  var pe=new PngBitmapEncoder();pe.Frames.Add(BitmapFrame.Create(previewShot));using(var f=File.Create(Path.Combine(output,"player-bg-"+name+"-preview.png")))pe.Save(f);
+  window.Close();
+ }
+ // Turning lyrics on in the big player: how long the click itself takes, how long the lyrics take to be built when they arrive, and the longest
+ // gaps between frames while the player slides over and the lyrics appear.
+ // The real path when lyrics were fetched ahead: the lyrics are built in the same moment as the click, then the player slides over.
+ // Notes the frames for a second, and the gaps between them, three times (the first time includes things done once).
+ // The game session on the real PC, without a game: the power plan set to Balanced, a session started (it should switch to the fastest plan and
+ // free memory) and ended (Balanced again), then the plan the user had put back.
+ static async Task SessionLive()
+ {
+  StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","session-live-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
+  Guid original=PowerPlans.Active();var plans=PowerPlans.List();
+  Console.WriteLine("power plan now: "+PowerPlans.NameOf(original)+"; plans: "+string.Join(", ",plans.Select(p=>p.Name).ToArray()));
+  var fastest=PowerPlans.Fastest(plans);Console.WriteLine("fastest: "+(fastest==null?"none":fastest.Name));
+  try
+  {
+   Check(PowerPlans.SetActive(PowerPlans.Balanced)&&PowerPlans.Active()==PowerPlans.Balanced,"Switched to Balanced for the test");
+   var shell=new Shell(true){WindowStartupLocation=WindowStartupLocation.Manual,Left=-20000,Top=0,Width=900,Height=600,ShowActivated=false};shell.Show();await Task.Delay(500);
+   var prepare=typeof(Shell).GetMethod("PrepareSession",Private);var undo=typeof(Shell).GetMethod("UndoSession",Private);
+   var state=new GameSessionState{Active=true,Started=DateTime.Now,Game="Test game",Executable=@"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe"};
+   var done=new System.Collections.Generic.List<string>();var clock=System.Diagnostics.Stopwatch.StartNew();
+   await Task.Run(()=>prepare.Invoke(shell,new object[]{state,true,true,new System.Collections.Generic.List<string>(),new string[0],done}));
+   Console.WriteLine("session started in "+clock.ElapsedMilliseconds+" ms: "+string.Join(" | ",done.ToArray()));
+   Check(fastest!=null&&PowerPlans.Active()==fastest.Id,"The session switched to "+(fastest==null?"?":fastest.Name)+" (now "+PowerPlans.NameOf(PowerPlans.Active())+")");
+   Check(state.PowerChanged&&state.PowerBefore==PowerPlans.Balanced.ToString(),"The session kept Balanced to go back to");
+   var saved=GameSessionState.Load(StateStore.Folder);Check(saved!=null&&saved.PowerChanged,"The session was saved before its change");
+   clock.Restart();string back=(string)await Task.Run(()=>undo.Invoke(shell,new object[]{state,true}));
+   Console.WriteLine("session ended in "+clock.ElapsedMilliseconds+" ms: "+back);
+   Check(PowerPlans.Active()==PowerPlans.Balanced,"The plan from before (Balanced) came back");
+   // a plan picked by hand while playing is kept
+   PowerPlans.SetActive(fastest.Id);state.PowerSet=fastest.Id.ToString();PowerPlans.SetActive(PowerPlans.PowerSaver);
+   await Task.Run(()=>undo.Invoke(shell,new object[]{state,false}));
+   Check(PowerPlans.Active()==PowerPlans.PowerSaver,"A plan picked by hand during the game was kept");
+   shell.Close();
+  }
+  finally{PowerPlans.SetActive(original);Console.WriteLine("power plan put back: "+PowerPlans.NameOf(PowerPlans.Active()));}
+ }
+ // Window stretch on the real screen, with a test window instead of a game: the window is made borderless and narrow (full height, centred), the
+ // stretch draws frames over the screen, the slider's change follows, and stopping puts the window back exactly as it was.
+ static async Task StretchLive(string[] args)
+ {
+  var screen=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+  var form=new System.Windows.Forms.Form{Text="Lucent stretch test",StartPosition=System.Windows.Forms.FormStartPosition.Manual,Left=screen.Left+100,Top=screen.Top+100,Width=1100,Height=700,BackColor=System.Drawing.Color.FromArgb(30,120,200)};
+  var stripes=new System.Windows.Forms.Panel{Dock=System.Windows.Forms.DockStyle.Left,Width=200,BackColor=System.Drawing.Color.Orange};form.Controls.Add(stripes);
+  form.Show();form.Activate();await Task.Delay(500);
+  var before=form.Bounds;var styleBefore=(long)GetWindowLongPtr(form.Handle,-16);
+  var engine=new WindowStretcher();string failed=null;bool ended=false;
+  engine.Failed+=m=>failed=m;engine.Ended+=()=>ended=true;
+  engine.Apply(new StretchRequest{Window=form.Handle,Stretch=4/3.0});
+  await Task.Delay(2500);
+  var client=form.RectangleToScreen(form.ClientRectangle);long style=(long)GetWindowLongPtr(form.Handle,-16);
+  Console.WriteLine("stretched 4:3: client "+client+", borderless "+((style&0x00C00000)==0)+", frames "+engine.FramesDrawn+(failed!=null?", failed: "+failed:""));
+  bool okShape=Math.Abs(client.Width-1440)<=2&&Math.Abs(client.Height-screen.Height)<=2&&Math.Abs(client.Left-(screen.Left+240))<=2&&(style&0x00C00000)==0;
+  long frames=engine.FramesDrawn;
+  engine.Apply(new StretchRequest{Window=form.Handle,Stretch=StretchShape.ForResolution(1280,1024,screen.Width,screen.Height)});
+  await Task.Delay(1500);
+  client=form.RectangleToScreen(form.ClientRectangle);
+  Console.WriteLine("stretched 5:4: client "+client+", frames "+engine.FramesDrawn);
+  bool okFollow=Math.Abs(client.Width-1350)<=2;
+  engine.Dispose();await Task.Delay(800);
+  var after=form.Bounds;long styleAfter=(long)GetWindowLongPtr(form.Handle,-16);
+  Console.WriteLine("back: "+after+" (was "+before+"), style back "+(styleAfter==styleBefore)+", ended "+ended);
+  bool okBack=after==before&&styleAfter==styleBefore&&ended;
+  form.Close();
+  if(!okShape)throw new Exception("the window did not take the stretch's shape");
+  if(frames<5)throw new Exception("the stretch drew no frames");
+  if(!okFollow)throw new Exception("the slider's change was not followed");
+  if(!okBack)throw new Exception("the window was not put back as it was");
+  if(failed!=null)throw new Exception(failed);
+  Console.WriteLine("PASS: window stretch: shape, frames, slider change, put back.");
+ }
+ [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtrRaw(IntPtr w,int index);
+ static long GetWindowLongPtr(IntPtr w,int index){return GetWindowLongPtrRaw(w,index).ToInt64();}
+ // A picture of one page of the app (the top of it), to check how it looks without a screenshot of the screen.
+ static async Task PageShot(string page)
+ {
+  StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus-page-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
+  var shell=new Shell(true){WindowStartupLocation=WindowStartupLocation.Manual,Left=-20000,Top=0,Width=1280,Height=820,ShowActivated=false};shell.Show();
+  await Task.Delay(900);typeof(Shell).GetMethod("ShowPage",Private).Invoke(shell,new object[]{page});await Task.Delay(1200);
+  var root=(FrameworkElement)shell.Content;int w=(int)root.ActualWidth,h=(int)root.ActualHeight;
+  var shot=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);shot.Render(root);
+  var e=new PngBitmapEncoder();e.Frames.Add(BitmapFrame.Create(shot));
+  string output=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus");Directory.CreateDirectory(output);
+  using(var f=File.Create(Path.Combine(output,"page-"+page+".png")))e.Save(f);
+  Console.WriteLine("saved page-"+page+".png");shell.Close();
+ }
+ // How long the colors of a new cover take to work out, for each kind of background, one at a time and all at once (as on a song change).
+ static async Task ColorsTime()
+ {
+  string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus","song-cover.png");
+  var cover=new BitmapImage();cover.BeginInit();cover.CacheOption=BitmapCacheOption.OnLoad;cover.UriSource=new Uri(path);cover.EndInit();cover.Freeze();
+  Func<string,Func<object>,Task> time=async(name,make)=>{await Task.Run(make);var w=System.Diagnostics.Stopwatch.StartNew();for(int i=0;i<3;i++)await Task.Run(make);Console.WriteLine(string.Format("{0,-34} {1,6:0} ms",name,w.Elapsed.TotalMilliseconds/3));};
+  await time("players, detail 32 (mini)",()=>FlowingBackdrop.SmoothSet(cover,2,185,0,32));
+  await time("players, detail 40 (app, big)",()=>FlowingBackdrop.SmoothSet(cover,2,185,0,40));
+  await time("rich (mode 1)",()=>FlowingBackdrop.SmoothSet(cover,1,140,0,32));
+  await time("plain (mode 0)",()=>FlowingBackdrop.SmoothSet(cover,0,140,0,32));
+  var all=System.Diagnostics.Stopwatch.StartNew();
+  await Task.WhenAll(Task.Run(()=>FlowingBackdrop.SmoothSet(cover,2,185,0,40)),Task.Run(()=>FlowingBackdrop.SmoothSet(cover,2,185,0,40)),Task.Run(()=>FlowingBackdrop.SmoothSet(cover,2,185,0,32)),Task.Run(()=>FlowingBackdrop.SmoothSet(cover,0,140,0,32)));
+  Console.WriteLine(string.Format("{0,-34} {1,6:0} ms","all at once (song change)",all.Elapsed.TotalMilliseconds));
+ }
+ static async Task LyricsOnClick()
+ {
+  StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus-click-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
+  var result=await Task.Run(()=>LyricsService.Find("Fukit","Yeat",148));
+  if(result==null){Console.WriteLine("no lyrics found (offline?)");return;}
+  var shell=new Shell(true){WindowStartupLocation=WindowStartupLocation.CenterScreen,Width=1458,Height=800,ShowActivated=false};shell.Show();
+  await Task.Delay(1200);shell.SetMediaAvailable(true);await Task.Delay(300);
+  ((PlayerBar)Field(shell,"playerBar")).Core.SetTrack(new MediaTrack{Title="Fukit",Artist="Yeat",Source="Fixture",Playing=true,CanPause=true,CanPlay=true,CanNext=true,CanPrevious=true,CanSeek=true,Duration=148,Position=40});
+  var view=(BigPlayerView)Field(shell,"bigPlayerView");
+  ((Button)Field(shell,"bigPlayerButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Task.Delay(1500);
+  if((bool)Field(view,"lyricsOn")){view.ToggleLyrics();await Task.Delay(800);}
+  view.Core.SetTrack(new MediaTrack{Title="Fukit",Artist="Yeat",Source="Fixture",Playing=true,CanPause=true,CanPlay=true,CanNext=true,CanPrevious=true,CanSeek=true,Duration=148,Position=40});await Task.Delay(300);
+  var playing=view.Core.Track;Console.WriteLine("big player track: "+(playing==null?"none":playing.Title));
+  var prepare=typeof(BigPlayerView).GetMethod("PrepareLyrics",Private);
+  if(playing!=null){prepare.Invoke(view,new object[]{playing.Source+"|"+playing.Title+"|"+playing.Artist,result});await Task.Delay(1500);}
+  Func<string,Action,Task> part=async(name,act)=>{var w=System.Diagnostics.Stopwatch.StartNew();var ts=new System.Collections.Generic.List<double>();EventHandler tk=(s,e)=>ts.Add(w.Elapsed.TotalMilliseconds);CompositionTarget.Rendering+=tk;act();await Task.Delay(600);CompositionTarget.Rendering-=tk;double g=ts.Count>0?ts[0]:600;for(int i=1;i<ts.Count;i++)g=Math.Max(g,ts[i]-ts[i-1]);Console.WriteLine(string.Format("  part {0,-28} worst wait {1:0} ms",name,g));};
+  var column=(FrameworkElement)Field(view,"column");var face=(FrameworkElement)Field(view,"lyricsFace");var lyricsPanel=(FrameworkElement)Field(view,"lyricsView");
+  await part("column picture",()=>column.CacheMode=new BitmapCache());column.CacheMode=null;
+  await part("button glow",()=>face.Effect=new System.Windows.Media.Effects.DropShadowEffect{Color=Colors.White,BlurRadius=12,ShadowDepth=0,Opacity=.8});face.Effect=null;
+  await part("lyrics shown",()=>{lyricsPanel.Opacity=1;lyricsPanel.Visibility=Visibility.Visible;});lyricsPanel.Opacity=0;lyricsPanel.Visibility=Visibility.Hidden;
+  await part("column slide",()=>column.BeginAnimation(FrameworkElement.MarginProperty,new System.Windows.Media.Animation.ThicknessAnimation(new Thickness(100,0,0,0),TimeSpan.FromMilliseconds(320))));column.BeginAnimation(FrameworkElement.MarginProperty,null);
+  var hooks=shell.Dispatcher.Hooks;var opStart=new System.Collections.Generic.Dictionary<System.Windows.Threading.DispatcherOperation,double>();var longOps=new System.Collections.Generic.List<string>();var opClock=System.Diagnostics.Stopwatch.StartNew();
+  System.Windows.Threading.DispatcherHookEventHandler opBegin=(s,e)=>opStart[e.Operation]=opClock.Elapsed.TotalMilliseconds;
+  System.Windows.Threading.DispatcherHookEventHandler opEnd=(s,e)=>{double t;if(!opStart.TryGetValue(e.Operation,out t))return;opStart.Remove(e.Operation);double d=opClock.Elapsed.TotalMilliseconds-t;if(d<20)return;string what="?";try{var f=typeof(System.Windows.Threading.DispatcherOperation).GetField("_method",BindingFlags.Instance|BindingFlags.NonPublic);var m=f==null?null:f.GetValue(e.Operation) as Delegate;if(m!=null)what=m.Method.DeclaringType.Name+"."+m.Method.Name;}catch(Exception){}longOps.Add(string.Format("{0:0}ms took {1:0} ms: {2} ({3})",t,d,what,e.Operation.Priority));};
+  for(int round=0;round<3;round++)
+  {
+   var watch=System.Diagnostics.Stopwatch.StartNew();var times=new System.Collections.Generic.List<double>();
+   EventHandler tick=(s,e)=>times.Add(watch.Elapsed.TotalMilliseconds);
+   CompositionTarget.Rendering+=tick;
+   if(playing!=null){prepare.Invoke(view,new object[]{playing.Source+"|"+playing.Title+"|"+playing.Artist,result});await Task.Delay(1500);}
+   watch.Restart();times.Clear();
+   longOps.Clear();opClock.Restart();hooks.OperationStarted+=opBegin;hooks.OperationCompleted+=opEnd;
+   view.ToggleLyrics();if(playing==null){view.Lyrics.SetLyrics(result);view.Lyrics.Update(40);}
+   double click=watch.Elapsed.TotalMilliseconds;
+   await Task.Delay(1000);CompositionTarget.Rendering-=tick;hooks.OperationStarted-=opBegin;hooks.OperationCompleted-=opEnd;foreach(var op in longOps)Console.WriteLine("    slow task at "+op);
+   double first=times.Count>0?times[0]:-1,worst=0,at=0;for(int i=1;i<times.Count;i++)if(times[i]-times[i-1]>worst){worst=times[i]-times[i-1];at=times[i];}
+   Console.WriteLine(string.Format("round {0}: click+build {1:0} ms, first frame at {2:0} ms, {3} frames, longest gap {4:0} ms ending at {5:0} ms",round+1,click,first,times.Count,worst,at));
+   view.ToggleLyrics();await Task.Delay(900);
+  }
+  shell.Close();
+ }
+ static async Task BigLyrics(bool real)
+ {
+  StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus-lyrics-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
+  var shell=new Shell(!real){WindowStartupLocation=WindowStartupLocation.CenterScreen,Width=1458,Height=800,ShowActivated=false};shell.Show();
+  await Task.Delay(1200);shell.SetMediaAvailable(true);await Task.Delay(300);
+  var bar=(PlayerBar)Field(shell,"playerBar");
+  bar.Core.SetTrack(real?new MediaTrack{Title="Fukit",Artist="Yeat",Source="Fixture",Playing=true,CanPause=true,CanPlay=true,CanNext=true,CanPrevious=true,CanSeek=true,Duration=148,Position=40}:new MediaTrack{Title="Focus track",Artist="Focus artist",Source="Fixture",Playing=true,CanPause=true,CanPlay=true,CanNext=true,CanPrevious=true,CanSeek=true,Duration=200,Position=60});
+  var view=(BigPlayerView)Field(shell,"bigPlayerView");
+  ((Button)Field(shell,"bigPlayerButton")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Task.Delay(1500);
+  if((bool)Field(view,"lyricsOn")){view.ToggleLyrics();await Task.Delay(800);}
+  if(real){LyricsResult known;await Until(()=>LyricsService.TryCached("Fukit","Yeat",out known),6000);Console.WriteLine("lyrics fetched ahead: "+LyricsService.TryCached("Fukit","Yeat",out known));}
+  Func<string,int,Task> frames=async(name,ms)=>
+  {
+   var watch=System.Diagnostics.Stopwatch.StartNew();double last=0,worst=0,worstAt=0;int count=0;
+   EventHandler tick=(s,e)=>{double t=watch.Elapsed.TotalMilliseconds;if(count>0&&t-last>worst){worst=t-last;worstAt=t;}last=t;count++;};
+   CompositionTarget.Rendering+=tick;await Task.Delay(ms);CompositionTarget.Rendering-=tick;
+   Console.WriteLine(string.Format("{0,-30} {1,4} frames, longest gap {2,6:0.0} ms at {3,5:0} ms",name,count,worst,worstAt));
+  };
+  for(int round=0;round<2;round++)
+  {
+   var clock=System.Diagnostics.Stopwatch.StartNew();
+   view.ToggleLyrics();
+   Console.WriteLine(string.Format("round {0}: the click itself took {1:0.0} ms",round+1,clock.Elapsed.TotalMilliseconds));
+   await frames("  sliding over",700);
+   var lines=string.Join("\n",Enumerable.Range(0,70).Select(k=>"["+(k*3/60).ToString("00")+":"+(k*3%60).ToString("00")+".00] this is lyric line number "+k+" of the song"));
+   clock.Restart();
+   var setting=frames("  lyrics arriving",900);
+   if(!real){view.Lyrics.SetLyrics(LyricsService.Parse(lines,null));view.Lyrics.Update(60);}
+   Console.WriteLine(string.Format("  building the lyrics took {0:0.0} ms",clock.Elapsed.TotalMilliseconds));
+   await setting;
+   view.ToggleLyrics();await Task.Delay(900);
+  }
   shell.Close();
  }
  sealed class Frame {public double Ms;public Rect? Clip;public double BarOpacity,ContentOpacity,DockOpacity;}

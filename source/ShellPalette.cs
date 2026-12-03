@@ -51,6 +51,7 @@ namespace Lucent
             if(SunsetIsSetting)toggle("Vice Sunset theme","The Vice logo and icon, and the sunset while nothing plays","Color",new[]{"gta","vice","theme","sunset","colors"},()=>SunsetWanted,()=>SetSunsetWanted(!SunsetWanted));
             toggle("Zoom","Zoom in on the middle of the screen","Search",new[]{"magnify","scope","sniper"},()=>zoomed,ToggleZoom);
             plain("Switch resolution","Swap between your two resolutions","Swap",new[]{"display","stretched","res"},a=>{TogglePair();UpdateHome();});
+            if(stretcher!=null)plain("Stop window stretch","Put the stretched window back as it was","Monitor",new[]{"stretch","stretched","normal","native","restore","window"},a=>StopStretch(null,true));
             plain("Desktop settings","Go back to your own settings (no profile)","Profiles",new[]{"profile","default"},a=>LoadLook(preferences.Desktop,"Desktop"));
             foreach(var profile in preferences.Profiles.ToList())
             {

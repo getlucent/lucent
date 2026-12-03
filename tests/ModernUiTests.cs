@@ -197,12 +197,14 @@ class ModernUiTests
  static void CheckDisplaySelection(Shell shell)
  {
   var displays=(IList)Field(shell,"displays");if(displays.Count<2){Console.WriteLine("SKIP: display selection needs two displays.");return;}
-  var cards=(WrapPanel)Field(shell,"monitorCards");var combo=(ComboBox)Field(shell,"displaySelect");object first=Field(shell,"selected");
+  // Color and Display show the same display cards, each page its own set.
+  var sets=(System.Collections.Generic.Dictionary<string,WrapPanel>)Field(shell,"monitorCardSets");var cards=sets["Video"];var displayCards=sets["Resolution"];object first=Field(shell,"selected");
   var other=cards.Children.Cast<Button>().First(b=>!ReferenceEquals(b.Tag,first));
-  // Video and Resolution must agree, or a mode from one display could be applied to another.
-  other.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(ReferenceEquals(Field(shell,"selected"),other.Tag)&&ReferenceEquals(combo.SelectedItem,other.Tag),"Choosing a display on Video did not update Resolution");
-  combo.SelectedItem=first;Check(ReferenceEquals(Field(shell,"selected"),first),"Choosing a display on Resolution did not update the selection");
-  var firstCard=cards.Children.Cast<Button>().First(b=>ReferenceEquals(b.Tag,first));Check(((DockPanel)firstCard.Content).Children[0].Visibility==Visibility.Visible&&((DockPanel)other.Content).Children[0].Visibility==Visibility.Hidden,"Video cards did not follow Resolution");
+  Func<WrapPanel,object,bool> ticked=(set,display)=>{var card=set.Children.Cast<Button>().First(b=>ReferenceEquals(b.Tag,display));return ((DockPanel)card.Content).Children[0].Visibility==Visibility.Visible;};
+  // Color and Display must agree, or a mode from one display could be applied to another.
+  other.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(ReferenceEquals(Field(shell,"selected"),other.Tag)&&ticked(displayCards,other.Tag)&&!ticked(displayCards,first),"Choosing a display on Color did not update Display");
+  displayCards.Children.Cast<Button>().First(b=>ReferenceEquals(b.Tag,first)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(ReferenceEquals(Field(shell,"selected"),first),"Choosing a display on Display did not update the selection");
+  Check(ticked(cards,first)&&!ticked(cards,other.Tag),"Color cards did not follow Display");
   Call(shell,"RefreshDisplayViews");Check(ReferenceEquals(Field(shell,"selected"),first),"Refreshing display views changed the selection");
  }
  static async Task CheckProfiles(Shell shell)
@@ -945,7 +947,7 @@ await Until(()=>((UIElement)Field(shell,"settingsLayer")).Visibility!=Visibility
   // About: every button works in test mode without opening anything or touching the clipboard.
   Call(shell,"SelectSettingsCategory","About");shell.UpdateLayout();await Task.Delay(300);
   var about=(DependencyObject)content.Content;var words=Visuals<SmoothText>(about).Select(t=>t.Text).ToArray();Check(words.Contains("v"+Design.Version)&&words.Contains("lucent")&&words.Any(w=>w.StartsWith("Version "+Design.Version)),"About is missing its version");
-  var actions=Visuals<Button>(about).ToArray();Check(actions.Length==10,"About buttons (copy, GitHub, Ko-fi, Report a bug, three folders and files, then show more, check and get of Updates): "+actions.Length);foreach(var action in actions)action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Visuals<SmoothText>(about).Any(t=>t.Text=="Copied"),"Copy did not confirm");
+  var actions=Visuals<Button>(about).ToArray();Check(actions.Length==11,"About buttons (copy, GitHub, Discord, Ko-fi, Report a bug, three folders and files, then show more, check and get of Updates): "+actions.Length);foreach(var action in actions)action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Visuals<SmoothText>(about).Any(t=>t.Text=="Copied"),"Copy did not confirm");
   Call(shell,"SelectSettingsCategory","Appearance");Call(shell,"SetSettingsOpen",false);await Task.Delay(360);
  } static async Task CheckPlayerDock(Shell shell)
  {

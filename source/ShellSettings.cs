@@ -50,6 +50,8 @@ namespace Lucent
             preferences.MiniCompactWidth=preferences.MiniLyricsWidth=preferences.MiniLyricsHeight=0;
             SaveSoon();
         }
+        // The permanent invite to the Lucent Discord server (About shows it beside GitHub).
+        internal const string DiscordInvite="https://discord.gg/yJ6tJVfJND";
         FrameworkElement PolishedSettingsPage()
         {
             var appearance=SettingsSection("Appearance");var theme=new StackPanel();
@@ -317,8 +319,19 @@ namespace Lucent
             github.Content=githubRow;
             github.Padding=new Thickness(18,10,20,10);github.Margin=new Thickness(10,0,0,0);
             System.Windows.Automation.AutomationProperties.SetName(github,"GitHub");
+            // The Lucent Discord server.
+            var discordIcon=Design.SettingsIcon("Discord",16);
+            discordIcon.Margin=new Thickness(0,0,9,0);
+            var discordRow=new StackPanel {Orientation=Orientation.Horizontal};
+            discordRow.Children.Add(discordIcon);
+            discordRow.Children.Add(new TextBlock {Text="Discord",FontSize=14,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center});
+            var discord=Action("",()=>{if(!TestMode)System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(DiscordInvite){UseShellExecute=true});});
+            discord.Content=discordRow;
+            discord.Padding=new Thickness(18,10,20,10);discord.Margin=new Thickness(10,0,0,0);
+            discord.ToolTip="Join the Lucent Discord";
+            System.Windows.Automation.AutomationProperties.SetName(discord,"Discord");
             var heroButtons=new StackPanel {Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Center};
-            heroButtons.Children.Add(copy);heroButtons.Children.Add(github);
+            heroButtons.Children.Add(copy);heroButtons.Children.Add(github);heroButtons.Children.Add(discord);
             hero.Children.Add(heroButtons);
             var heroCard=new Border {Child=hero,CornerRadius=new CornerRadius(20),Margin=new Thickness(0,0,0,14),Background=new RadialGradientBrush(Color.FromArgb(34,255,255,255),Color.FromArgb(0,255,255,255)){Center=new Point(.5,.28),GradientOrigin=new Point(.5,.28),RadiusX=.75,RadiusY=.95}};
             page.Children.Add(heroCard);

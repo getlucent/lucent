@@ -54,21 +54,45 @@ namespace Lucent
     }
     internal sealed class MediaSession
     {
+        // Waits for Windows' answer and goes on the moment it comes. (It used to look every 25 ms, which made each read of the song take about 130 ms
+        // on its several steps; a new song showed that much later.) Still gives up after 2.5 s if the media app never answers.
+        // (Windows says it is done on a thread of its own; the answer is only taken back here, on the thread that asked, since the media objects
+        // can't be used from another thread.)
         static async Task<T> Finish<T>(Windows.Foundation.IAsyncOperation<T> operation)
         {
             var info=(Windows.Foundation.IAsyncInfo)operation;
             try
             {
-                var clock=System.Diagnostics.Stopwatch.StartNew();
-                while(info.Status==Windows.Foundation.AsyncStatus.Started)
+                if(info.Status==Windows.Foundation.AsyncStatus.Started)
                 {
-                    if(clock.ElapsedMilliseconds>2500){info.Cancel();throw new TimeoutException("The media app did not respond.");}
-                    await Task.Delay(25);
+                    var done=new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                    operation.Completed=(finished,status)=>done.TrySetResult(true);
+                    if(await Task.WhenAny(done.Task,Task.Delay(2500))!=done.Task){info.Cancel();throw new TimeoutException("The media app did not respond.");}
                 }
                 return operation.GetResults();
             }
             finally{info.Close();}
         }
+        // Raised (on another thread) when the music app tells Windows something changed: a new song, play or pause, another app taking over.
+        // The players read at once instead of waiting for their next regular look.
+        internal event Action Changed;
+        GlobalSystemMediaTransportControlsSession watched;
+        bool managerWatched;
+        void Watch(GlobalSystemMediaTransportControlsSession current)
+        {
+            if(!managerWatched&&manager!=null)
+            {
+                managerWatched=true;
+                try{manager.CurrentSessionChanged+=(m,e)=>Raise();manager.SessionsChanged+=(m,e)=>Raise();}catch(Exception){}
+            }
+            if(ReferenceEquals(current,watched))return;
+            try{if(watched!=null){watched.MediaPropertiesChanged-=OnProperties;watched.PlaybackInfoChanged-=OnPlayback;}}catch(Exception){}
+            watched=current;
+            try{if(current!=null){current.MediaPropertiesChanged+=OnProperties;current.PlaybackInfoChanged+=OnPlayback;}}catch(Exception){}
+        }
+        void OnProperties(GlobalSystemMediaTransportControlsSession sender,MediaPropertiesChangedEventArgs args){Raise();}
+        void OnPlayback(GlobalSystemMediaTransportControlsSession sender,PlaybackInfoChangedEventArgs args){Raise();}
+        void Raise(){var changed=Changed;if(changed!=null){try{changed();}catch(Exception){}}}
         GlobalSystemMediaTransportControlsSessionManager manager;
         GlobalSystemMediaTransportControlsSession session;
         string artworkKey;
@@ -103,6 +127,7 @@ namespace Lucent
         {
             if(manager==null)manager=await Finish(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
             var current=PickSession();
+            if(Changed!=null)Watch(current);
             if(current==null){session=null;artworkKey=null;artwork=null;lastTrack=null;return null;}
             session=current;
             var metadata=await Finish(current.TryGetMediaPropertiesAsync());
