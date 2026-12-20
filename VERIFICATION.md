@@ -1,6 +1,6 @@
-# Current release: Lucent 0.6.3
+# Historical verification
 
-See [CHANGES-0.6.3.md](CHANGES-0.6.3.md) for current validation evidence. The notes below are retained history and do not certify live features in the current release.
+The notes below record checks from early Lucent previews. See [the 0.6.3 changelog](CHANGES-0.6.3.md) for checks from that release series and [the changelog](CHANGELOG.md) for newer release notes.
 
 # Verification — orbital preview 0.1
 

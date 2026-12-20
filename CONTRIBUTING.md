@@ -1,6 +1,6 @@
 # Contributing to Lucent
 
-Thanks for helping. Lucent is a small Windows app (WPF, C# 5, .NET Framework 4.8), made by one person and Claude, so a short note is enough.
+Lucent is a Windows app built with WPF, C# 5, and .NET Framework 4.8.
 
 ## Ways to help
 
@@ -10,12 +10,12 @@ Thanks for helping. Lucent is a small Windows app (WPF, C# 5, .NET Framework 4.8
 
 ## Build and test
 
-Build only with `source/build-local.cmd`, then run `source/test-local.cmd`. The full list of test scripts is in the README. Please run the logic tests before sending a change, and say what you did and did not test.
+Open a command prompt in `source` and run `build-local.cmd`. From the same directory, run `test-local.cmd` for logic tests and `test-ui.cmd` for interface changes. In your pull request, summarize the tests you ran and any live behavior you could not verify.
 
 ## Ground rules
 
 - Keep the existing architecture and dependencies. Do not add network calls, services, drivers or scheduled tasks.
-- Lucent must never apply a display mode on start, touch a running game, or touch Vanguard, Windows or security components.
+- Apply display modes only through an explicit control, shortcut, or enabled game profile. Keep game adjustments outside the game process and keep anti-cheat and security components untouched.
 - Lyrics, artist pictures and Discord Rich Presence stay opt-in.
 
 By contributing you agree your work is released under the MIT license.

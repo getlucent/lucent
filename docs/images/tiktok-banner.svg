@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="330" height="80" viewBox="0 0 330 80" role="img" aria-label="Watch Lucent on TikTok">
+  <defs>
+    <linearGradient id="surface" x2="1" y2="1">
+      <stop stop-color="#34343c"/>
+      <stop offset="1" stop-color="#17171c"/>
+    </linearGradient>
+  </defs>
+  <rect x="1" y="1" width="328" height="78" rx="26" fill="url(#surface)" stroke="#62626b"/>
+  <rect x="18" y="17" width="46" height="46" rx="14" fill="#ffffff" fill-opacity=".12"/>
+  <path d="M37 33v15l12-7.5z" fill="#25f4ee" transform="translate(-1 1)"/>
+  <path d="M37 33v15l12-7.5z" fill="#fe2c55" transform="translate(1 -1)"/>
+  <path d="M37 33v15l12-7.5z" fill="#ffffff"/>
+  <g fill="#ffffff" font-family="'Segoe UI', -apple-system, 'Helvetica Neue', Arial, sans-serif">
+    <text x="78" y="38" font-size="19" font-weight="700">Watch Lucent on TikTok</text>
+    <text x="78" y="58" font-size="13.5" font-weight="600" fill-opacity=".8">@trylucent</text>
+  </g>
+</svg>
