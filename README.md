@@ -27,12 +27,12 @@ Free and open source (MIT) · Windows 10 / 11 · **[Download Lucent-Setup.exe](h
 
 <table>
 <tr>
-<td align="center"><img src="docs/images/games.png" alt="Games library with installed titles and cover artwork" width="430"></td>
-<td align="center"><img src="docs/images/player.png" alt="The big player with album artwork and highlighted lyrics" width="430"></td>
+<td align="center"><img src="docs/images/home.png" alt="Lucent Home with the current song, display, and hardware widgets" width="392"></td>
+<td align="center"><img src="docs/images/games.png" alt="Games library with installed titles and cover artwork" width="392"></td>
 </tr>
 <tr>
-<td align="center"><img src="docs/images/color.png" alt="Color with Quick looks, vibrance, and color vision controls" width="430"></td>
-<td align="center"><img src="docs/images/boost.png" alt="Boost with memory usage and game-session controls" width="430"></td>
+<td align="center"><img src="docs/images/player.png" alt="The big player with album artwork and highlighted lyrics" width="392"></td>
+<td align="center"><img src="docs/images/boost.png" alt="Boost with memory usage and game-session controls" width="392"></td>
 </tr>
 </table>
 
