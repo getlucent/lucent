@@ -1,19 +1,13 @@
 <div align="center">
 
-<img src="docs/images/social-preview.png" alt="Lucent: display, games and music in one small Windows app" width="900">
-
-<br>
-
-### Lucent
+# Lucent
 **Display, games and music in one small Windows app. Up to 300% vibrance.**
 
 Free and open source (MIT) · Windows 10 / 11 · **[Download Lucent-Setup.exe](https://github.com/getlucent/lucent/releases/latest/download/Lucent-Setup.exe)**
 
 [Changelog](CHANGELOG.md)
 
-<a href="https://discord.gg/yJ6tJVfJND"><img src="docs/images/discord-banner.svg" alt="Come say hello! Join our community on Discord" width="328"></a>&nbsp;&nbsp;<a href="https://ko-fi.com/lucent_"><img src="docs/images/kofi-banner.svg" alt="Buy me a coffee. Support Lucent on Ko-fi" width="328"></a>
-
-<a href="https://www.tiktok.com/@trylucent"><img src="docs/images/tiktok-banner.svg" alt="Watch Lucent on TikTok @trylucent" width="328"></a>
+<a href="https://discord.gg/yJ6tJVfJND"><img src="docs/images/discord-banner.svg" alt="Come say hello! Join our community on Discord" width="242"></a> <a href="https://ko-fi.com/lucent_"><img src="docs/images/kofi-banner.svg" alt="Buy me a coffee. Support Lucent on Ko-fi" width="242"></a> <a href="https://www.tiktok.com/@trylucent"><img src="docs/images/tiktok-banner.svg" alt="Watch Lucent on TikTok @trylucent" width="242"></a>
 
 </div>
 
@@ -29,27 +23,20 @@ Free and open source (MIT) · Windows 10 / 11 · **[Download Lucent-Setup.exe](h
 - **A player** with synced lyrics, a floating mini player and Discord Rich Presence
 - **Colors that follow the music**: the whole app takes its colors from the album that is playing
 
-<p align="center">
-<img src="docs/images/colors-follow-music.gif" alt="The app's colors changing from one album cover to the next" width="860">
-</p>
-
 ## Screenshots
 
 <table>
 <tr>
-<td align="center"><img src="docs/images/player.png" alt="The player, with the artist's picture and lyrics" width="430"></td>
-<td align="center"><img src="docs/images/games.png" alt="Games detected from installed launchers, with per-game settings" width="430"></td>
+<td align="center"><img src="docs/images/games.png" alt="Games library with installed titles and cover artwork" width="430"></td>
+<td align="center"><img src="docs/images/player.png" alt="The big player with album artwork and highlighted lyrics" width="430"></td>
 </tr>
 <tr>
 <td align="center"><img src="docs/images/color.png" alt="Color with Quick looks, vibrance, and color vision controls" width="430"></td>
-<td align="center"><img src="docs/images/boost.png" alt="Boost" width="430"></td>
-</tr>
-<tr>
-<td colspan="2" align="center"><img src="docs/images/settings.png" alt="Searchable Settings with separate Audio and Screen Sharing categories" width="860"><br><sub>Settings in the 1.0 preview</sub></td>
+<td align="center"><img src="docs/images/boost.png" alt="Boost with memory usage and game-session controls" width="430"></td>
 </tr>
 </table>
 
-<sub>Lyrics and the PC numbers in the pictures are made up for the pictures. Album covers and game pictures belong to their artists, labels and publishers.</sub>
+<sub>Captured in the Lucent 1.0 preview. The player shows sample lyrics. Artwork belongs to its respective owners.</sub>
 
 ## Questions
 
