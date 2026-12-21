@@ -102,7 +102,7 @@ namespace Lucent
                 if(!chrome.IsMouseOver)idle.Start();
             };
             idle.Start();
-            Closed+=(s,e)=>{idle.Stop();Core.Stop();backdrop.SetActive(false);FlowingBackdrop.SetAlone(null);if(ReferenceEquals(shown,this))shown=null;};
+            Closed+=(s,e)=>{token++;idle.Stop();Core.Stop();backdrop.SetActive(false);FlowingBackdrop.SetAlone(null);if(ReferenceEquals(shown,this))shown=null;};
         }
         // The lines are sized for the screen and kept to a comfortable reading width in the middle.
         void Fit()
@@ -124,7 +124,7 @@ namespace Lucent
         {
             var playing=Core.Track;
             if(playing==null?song!=null:(playing.Source+"|"+playing.Title+"|"+playing.Artist)!=song)LoadLyrics();
-            Lyrics.Update(Core.progressValue);
+            Lyrics.Update(Core.progressValue,playing!=null&&playing.Playing);
         }
         // Looks the song up once (the players share what they found).
         void LoadLyrics()
@@ -150,7 +150,8 @@ namespace Lucent
                 {
                     if(mine!=token)return;
                     Lyrics.SetLyrics(result);
-                    Lyrics.Update(Core.progressValue);
+                    var playing=Core.Track;
+                    Lyrics.Update(Core.progressValue,playing!=null&&playing.Playing);
                 }));
             });
         }

@@ -9,7 +9,7 @@ using System.Windows.Threading;
 
 namespace Lucent
 {
-    // The right side of the Color page: one-click looks, and gentle reminders to rest your eyes.
+    // Quick looks share the same color matrix as the display.
     internal sealed partial class Shell
     {
         sealed class ColorPreset
@@ -25,24 +25,47 @@ namespace Lucent
             new ColorPreset {Name="Night",Detail="Dim and warm",Vibrance=100,Red=62,Dim=35},
             new ColorPreset {Name="Reading",Detail="Easy on the eyes",Vibrance=100,Red=45,Dim=12}
         };
+        TextBlock colorLookName;
+        readonly List<Button> colorButtons=new List<Button>();
         FrameworkElement PresetsCard()
         {
-            var card=VideoCard("Quick looks","Vibrance");
-            var note=Text("Sets Vibrance, Red Filter and Screen Dim in one click. Adjust them after if you like.",12);
-            note.Foreground=Muted;
-            card.Children.Add(note);
-            var chips=new WrapPanel {Margin=new Thickness(0,4,0,0)};
+            var card=new StackPanel();
+            var title=Text("Quick looks",19,true);
+            title.Margin=new Thickness(0,0,0,10);
+            card.Children.Add(title);
+            var chips=new System.Windows.Controls.Primitives.UniformGrid {Rows=1};
+            colorButtons.Clear();
             foreach(var preset in ColorPresets)
             {
                 var chosen=preset;
-                var chip=Action(preset.Name,()=>ApplyColorPreset(chosen));
-                chip.Padding=new Thickness(12,9,12,9);chip.FontSize=13;chip.MinHeight=0;chip.Margin=new Thickness(0,0,7,7);
-                chip.ToolTip=preset.Detail;
-                chip.Tag=preset.Name;
-                chips.Children.Add(chip);
+                var chip=Action("",()=>ApplyColorPreset(chosen));
+                chip.Tag=chosen.Name;chip.Padding=new Thickness(2,0,2,0);chip.Height=44;chip.Margin=new Thickness(4,0,4,0);
+                chip.HorizontalAlignment=HorizontalAlignment.Stretch;chip.HorizontalContentAlignment=HorizontalAlignment.Center;
+                System.Windows.Automation.AutomationProperties.SetName(chip,chosen.Name);
+                System.Windows.Automation.AutomationProperties.SetHelpText(chip,chosen.Detail);
+                chip.VerticalContentAlignment=VerticalAlignment.Center;
+                var label=Text(chosen.Name,13,true);
+                label.Margin=new Thickness(0);label.TextAlignment=TextAlignment.Center;
+                chip.Content=label;
+                colorButtons.Add(chip);chips.Children.Add(chip);
             }
             card.Children.Add(chips);
-            return card;
+            RefreshColorPresets();
+            var panel=SettingsSurface(card);panel.Margin=new Thickness(0,0,0,14);return panel;
+        }
+        void RefreshColorPresets()
+        {
+            string active="Custom";
+            for(int i=0;i<colorButtons.Count;i++)
+            {
+                var preset=ColorPresets[i];var button=colorButtons[i];
+                bool selected=Math.Abs(current.Saturation-preset.Vibrance)<.01&&Math.Abs(current.Red-preset.Red)<.01&&Math.Abs(current.Dim-preset.Dim)<.01;
+                if(selected)active=preset.Name;
+                button.Background=selected?Brushes.White:optionSurface;
+                ((TextBlock)button.Content).Foreground=selected?Brushes.Black:Brushes.White;
+                System.Windows.Automation.AutomationProperties.SetItemStatus(button,selected?"Selected":"");
+            }
+            if(colorLookName!=null)colorLookName.Text=comparing?"Original":active;
         }
         // Moving the sliders is what applies a look, so a preset goes through them like the user would.
         void ApplyColorPreset(ColorPreset preset)

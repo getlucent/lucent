@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading.Tasks;
 using System.Windows;
@@ -17,13 +18,17 @@ using ResolutionSwitcher;
 class FocusUiTests
 {
  static readonly BindingFlags Private=BindingFlags.Instance|BindingFlags.NonPublic;
+ static RectangleGeometry BarShape(UIElement bar)
+ {
+  return VisualTreeHelper.GetClip(bar) as RectangleGeometry;
+ }
  static object Field(object value,string name){var f=value.GetType().GetField(name,Private);if(f==null)throw new Exception("No field "+name);return f.GetValue(value);}
  static void Check(bool value,string message){if(!value)throw new Exception(message);Console.WriteLine("PASS: "+message);}
  static async Task Until(Func<bool> done,int ms=3000){var watch=System.Diagnostics.Stopwatch.StartNew();while(!done()&&watch.ElapsedMilliseconds<ms)await Task.Delay(15);}
  [STAThread]static int Main(string[] args)
  {
   var app=new Application();int exit=0;
-  app.Dispatcher.BeginInvoke(new Action(async()=>{try{if(args.Length>0&&args[0]=="sunset-cpu")await SunsetCpu();else if(args.Length>0&&args[0]=="shell-cpu")await ShellCpu();else if(args.Length>0&&args[0]=="sunset-shell-cpu")await SunsetShellCpu();else if(args.Length>0&&args[0]=="big-open")await BigOpen();else if(args.Length>0&&args[0]=="ui-busy")await UiBusy();else if(args.Length>0&&args[0]=="move-cost")await MoveCost();else if(args.Length>0&&args[0]=="player-bg")await PlayerBackground(args.Length>1?args[1]:"now",args.Length>2?int.Parse(args[2]):32);else if(args.Length>0&&args[0]=="big-lyrics")await BigLyrics(args.Length>1&&args[1]=="real");else if(args.Length>0&&args[0]=="lyrics-click")await LyricsOnClick();else if(args.Length>0&&args[0]=="colors-time")await ColorsTime();else if(args.Length>0&&args[0]=="session-live")await SessionLive();else if(args.Length>0&&args[0]=="stretch-live")await StretchLive(args.Skip(1).ToArray());else if(args.Length>0&&args[0]=="page-shot")await PageShot(args.Length>1?args[1]:"Resolution");else await Run();}catch(Exception error){Console.WriteLine("FAIL: "+error.Message);Console.WriteLine(error);exit=1;}finally{app.Shutdown();}}));app.Run();return exit;
+  app.Dispatcher.BeginInvoke(new Action(async()=>{try{if(args.Length>0&&args[0]=="shell-cpu")await ShellCpu();else if(args.Length>0&&args[0]=="big-open")await BigOpen();else if(args.Length>0&&args[0]=="ui-busy")await UiBusy();else if(args.Length>0&&args[0]=="move-cost")await MoveCost();else if(args.Length>0&&args[0]=="player-bg")await PlayerBackground(args.Length>1?args[1]:"now",args.Length>2?int.Parse(args[2]):32);else if(args.Length>0&&args[0]=="big-lyrics")await BigLyrics(args.Length>1&&args[1]=="real");else if(args.Length>0&&args[0]=="lyrics-click")await LyricsOnClick();else if(args.Length>0&&args[0]=="colors-time")await ColorsTime();else if(args.Length>0&&args[0]=="session-live")await SessionLive();else if(args.Length>0&&args[0]=="stretch-live")await StretchLive(args.Skip(1).ToArray());else if(args.Length>0&&args[0]=="profile-display-live")await ProfileDisplayLive();else if(args.Length>0&&args[0]=="page-shot")await PageShot(args.Length>1?args[1]:"Resolution");else await Run();}catch(Exception error){Console.WriteLine("FAIL: "+error.Message);Console.WriteLine(error);exit=1;}finally{app.Shutdown();}}));app.Run();return exit;
  }
  static async Task Run()
  {
@@ -43,12 +48,20 @@ class FocusUiTests
   Func<Point> dockAt=()=>dock.TransformToAncestor(shell).Transform(new Point());Point before=dockAt();
   var dockInBar=((Func<Rect?>)Field(bar,"GrowFrom"))();
   var log=new StringBuilder();
+  var strip=(Border)Field(shell,"tabStrip");
+  var edge=BarShape(strip);
+  var toggle=typeof(Shell).GetMethod("RevealNavigation",Private);
+  double rest=edge.Rect.Width;
+  toggle.Invoke(shell,new object[]{true});await Task.Delay(110);
+  Check(BarShape(strip)==edge&&edge.Rect.Left==0&&edge.Rect.Width>rest&&edge.RadiusX==12,"The top bar expands with a fixed rounded left edge");
+  toggle.Invoke(shell,new object[]{false});await Task.Delay(470);
+  Check(BarShape(strip)==edge&&edge.Rect.Width==rest&&strip.OpacityMask==null,"Reversing the top bar settles on the original right edge without swapping clips");
   // Opening.
   arrow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
   var opening=await Record(shell,bar,content,dockGlass,log,"open",900);
   File.WriteAllText(Path.Combine(output,"motion.txt"),log.ToString());
-  Console.WriteLine(string.Format("After opening: visible {0}, opacity {1:0.00}, clip {2}, content {3:0.00}, pill in bar {4}",bar.Visibility,bar.Opacity,bar.Clip==null?"none":((RectangleGeometry)bar.Clip).Rect.ToString(),content.Opacity,dockInBar));
-  Check(bar.Visibility==Visibility.Visible&&bar.Opacity>.99&&bar.Clip==null&&content.Opacity>.99,"The bar ends fully open, unclipped, with its content shown");
+  Console.WriteLine(string.Format("After opening: visible {0}, opacity {1:0.00}, clip {2}, content {3:0.00}, pill in bar {4}",bar.Visibility,bar.Opacity,BarShape(bar)==null?"none":((RectangleGeometry)BarShape(bar)).Rect.ToString(),content.Opacity,dockInBar));
+  Check(bar.Visibility==Visibility.Visible&&bar.Opacity>.99&&BarShape(bar)==null&&content.Opacity>.99,"The bar ends fully open, unclipped, with its content shown");
   Check(opening.Count>10&&opening.First().Clip!=null,"The bar starts as a clipped shape ("+opening.Count+" frames recorded)");
   if(dockInBar!=null){var first=opening.First(f=>f.Clip!=null).Clip.Value;Check(Math.Abs(first.Right-dockInBar.Value.Right)<20&&first.Width<dockInBar.Value.Width*2.5,"The bar starts from the buttons' pill: "+first+" vs pill "+dockInBar.Value);}
   // Smoothness: the shape's width should change a little each frame, never jump.
@@ -76,34 +89,32 @@ class FocusUiTests
   Check(jump<.35,"The pill's border fades in at the end of closing instead of appearing at once (largest step "+jump.ToString("0.00")+")");
   await Until(()=>bar.Visibility==Visibility.Collapsed&&dockGlass.Opacity>.99);
   Check(bar.Visibility==Visibility.Collapsed&&dockGlass.Opacity>.99&&pill.Color.A==22,"Closing draws the bar back into the buttons' glass");
-  Check(content.Opacity>.99&&bar.Clip==null,"After closing, the bar is reset for next time");
+  Check(content.Opacity>.99&&BarShape(bar)==null,"After closing, the bar is reset for next time");
   // Switching players: bar open, then the big player (the bar steps aside), then the mini player (the big player closes and the bar must stay away).
-  arrow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Until(()=>bar.Visibility==Visibility.Visible&&bar.Clip==null);
+  arrow.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Until(()=>bar.Visibility==Visibility.Visible&&BarShape(bar)==null);
   var big=(Button)Field(shell,"bigPlayerButton");var mini=(Button)Field(shell,"playerDockButton");
   big.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Until(()=>bar.Visibility==Visibility.Collapsed,2500);
   Check(bar.Visibility==Visibility.Collapsed,"Opening the big player puts the bar away");
   mini.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
   var trace=new StringBuilder();var watch=System.Diagnostics.Stopwatch.StartNew();bool popped=false;
-  while(watch.ElapsedMilliseconds<1500){if(bar.Visibility==Visibility.Visible)popped=true;var g=bar.Clip as RectangleGeometry;trace.Append(string.Format("{0:0}ms {1} op {2:0.00} clip {3}; ",watch.ElapsedMilliseconds,bar.Visibility,bar.Opacity,g==null?"none":g.Rect.Width.ToString("0")));await Task.Delay(100);}
+  while(watch.ElapsedMilliseconds<1500){if(bar.Visibility==Visibility.Visible)popped=true;var g=BarShape(bar) as RectangleGeometry;trace.Append(string.Format("{0:0}ms {1} op {2:0.00} clip {3}; ",watch.ElapsedMilliseconds,bar.Visibility,bar.Opacity,g==null?"none":g.Rect.Width.ToString("0")));await Task.Delay(100);}
   Check(!popped&&bar.Visibility==Visibility.Collapsed&&Field(shell,"mediaPlayer")!=null,"Switching from the big player to the mini player keeps the bar away the whole time (it must not pop up in between): "+trace);
-  mini.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Task.Delay(400);
+  var compact=(MediaPlayerWindow)Field(shell,"mediaPlayer");
+  var face=(Grid)Field(compact,"face");
+  compact.AnimateEntry();await Task.Delay(65);
+  Check(face.RenderTransform.Value.OffsetY>0&&face.RenderTransform.Value.M11<1&&face.Opacity<1,"Mini player rises, scales and fades in");
+  await Task.Delay(300);
+  Check(face.RenderTransform.Value.IsIdentity&&face.Opacity==1,"Mini player settles at full opacity and native scale");
+  compact.AnimateEntry();await Task.Delay(60);
+  var atClose=face.RenderTransform.Value;
+  Check(compact.BeginDismissal(),"Mini player starts whole-window dismissal during entry");
+  await Task.Delay(45);
+  Check(face.RenderTransform.Value==atClose,"Closing mid-entry holds the live frame without reversing");
+  await Until(()=>!compact.IsVisible);
+  Check(!compact.IsVisible&&Field(shell,"mediaPlayer")==null,"Mini player fully closes and releases its window");
   File.WriteAllText(Path.Combine(output,"motion.txt"),log.ToString());
   Console.WriteLine("Frames and motion log: "+output);
   shell.Close();
- }
- // How much CPU the Vice Sunset background costs on its own: a window of just the sunset, measured moving and then hidden.
- static async Task SunsetCpu()
- {
-  var sunset=new SunsetBackdrop();
-  var window=new Window {Width=1180,Height=760,Content=sunset,WindowStartupLocation=WindowStartupLocation.CenterScreen,ShowActivated=false,Title="sunset cpu"};
-  window.Show();await Task.Delay(1500);
-  var me=System.Diagnostics.Process.GetCurrentProcess();
-  Func<Task<double>> measure=async()=>{me.Refresh();double a=me.TotalProcessorTime.TotalMilliseconds;await Task.Delay(4000);me.Refresh();return (me.TotalProcessorTime.TotalMilliseconds-a)/40;};
-  double moving=await measure();
-  sunset.Visibility=Visibility.Collapsed;await Task.Delay(500);
-  double still=await measure();
-  Console.WriteLine(string.Format("Sunset moving: {0:0.0}% of a core, hidden: {1:0.0}%",moving,still));
-  window.Close();
  }
  // The whole window's CPU when idle, then with parts of it switched off one at a time, to see what costs what.
  static async Task ShellCpu()
@@ -124,31 +135,6 @@ class FocusUiTests
   await measure("backgrounds hidden too");
   ((UIElement)Field(shell,"pageHost")).Visibility=Visibility.Collapsed;
   await measure("pages hidden too");
-  shell.Close();
- }
- // The whole window with the Vice Sunset moving behind it, then parts switched off or cached one at a time.
- static async Task SunsetShellCpu()
- {
-  StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus-cpu-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
-  var shell=new Shell(true){WindowStartupLocation=WindowStartupLocation.CenterScreen,Width=1180,Height=760,ShowActivated=false};shell.Show();
-  await Task.Delay(2500);
-  var me=System.Diagnostics.Process.GetCurrentProcess();
-  Func<string,Task> measure=async name=>{double best=999;for(int r=0;r<2;r++){await Task.Delay(800);me.Refresh();double a=me.TotalProcessorTime.TotalMilliseconds;await Task.Delay(5000);me.Refresh();best=Math.Min(best,(me.TotalProcessorTime.TotalMilliseconds-a)/50);}Console.WriteLine(string.Format("{0,-40} {1,5:0.0}% of a core",name,best));};
-  var flowHost=(UIElement)Field(shell,"flowHost");var sunset=(SunsetBackdrop)Field(shell,"sunsetBackdrop");var flow=(UIElement)Field(shell,"flowBackdrop");
-  shell.SetMediaAvailable(true);await Task.Delay(300);
-  ((Button)Field(shell,"playerArrow")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));await Task.Delay(1000);
-  await measure("no sunset (bar open)");
-  flowHost.Visibility=Visibility.Visible;flow.Visibility=Visibility.Collapsed;sunset.Visibility=Visibility.Visible;
-  typeof(Shell).GetMethod("RefreshGlassSources",Private).Invoke(shell,new object[]{true});
-  await measure("sunset moving");
-  foreach(var name in new[]{"tabGlass","buttonsGlass","dockGlass","barGlass"}){var g=Field(shell,name) as UIElement;if(g!=null)g.Visibility=Visibility.Collapsed;}
-  await measure("sunset, all glass hidden");
-  foreach(var name in new[]{"tabGlass","buttonsGlass","dockGlass","barGlass"}){var g=Field(shell,name) as UIElement;if(g!=null)g.Visibility=Visibility.Visible;}
-  var page=(UIElement)Field(shell,"pageHost");page.Visibility=Visibility.Collapsed;
-  await measure("sunset, glass, pages hidden");
-  page.Visibility=Visibility.Visible;
-  ((UIElement)Field(shell,"ambientBackdrop")).Visibility=Visibility.Collapsed;
-  await measure("sunset, still colors hidden");
   shell.Close();
  }
  // Opens the big player and notes, at every frame, how far its background has turned, whether it is still one cached picture, and whether the
@@ -241,7 +227,7 @@ class FocusUiTests
   System.Windows.Shell.WindowChrome.SetWindowChrome(chromed,new System.Windows.Shell.WindowChrome{CaptionHeight=0,ResizeBorderThickness=new Thickness(5),CornerRadius=new CornerRadius(0),GlassFrameThickness=new Thickness(0)});
   await time(chromed,"plain window + Lucent's chrome");
   await time(new Shell(true),"Lucent (test mode)");
-  await time(new Shell(false),"Lucent (real, sunset moving)");
+  await time(new Shell(false),"Lucent (real)");
   Application.Current.Shutdown();
  }
  // The players' background behind a black and white cover (hard shapes, like a photocopied collage), drawn at window size and saved twice:
@@ -307,7 +293,7 @@ class FocusUiTests
    var prepare=typeof(Shell).GetMethod("PrepareSession",Private);var undo=typeof(Shell).GetMethod("UndoSession",Private);
    var state=new GameSessionState{Active=true,Started=DateTime.Now,Game="Test game",Executable=@"C:\Riot Games\VALORANT\live\ShooterGame\Binaries\Win64\VALORANT-Win64-Shipping.exe"};
    var done=new System.Collections.Generic.List<string>();var clock=System.Diagnostics.Stopwatch.StartNew();
-   await Task.Run(()=>prepare.Invoke(shell,new object[]{state,true,true,new System.Collections.Generic.List<string>(),new string[0],done}));
+   await Task.Run(()=>prepare.Invoke(shell,new object[]{state,true,true,new System.Collections.Generic.List<string>(),new string[0],done,Guid.Empty}));
    Console.WriteLine("session started in "+clock.ElapsedMilliseconds+" ms: "+string.Join(" | ",done.ToArray()));
    Check(fastest!=null&&PowerPlans.Active()==fastest.Id,"The session switched to "+(fastest==null?"?":fastest.Name)+" (now "+PowerPlans.NameOf(PowerPlans.Active())+")");
    Check(state.PowerChanged&&state.PowerBefore==PowerPlans.Balanced.ToString(),"The session kept Balanced to go back to");
@@ -333,38 +319,135 @@ class FocusUiTests
   form.Show();form.Activate();await Task.Delay(500);
   var before=form.Bounds;var styleBefore=(long)GetWindowLongPtr(form.Handle,-16);
   var engine=new WindowStretcher();string failed=null;bool ended=false;
+  int fixtureFocused=1;
+  engine.ForegroundProbe=window=>System.Threading.Volatile.Read(ref fixtureFocused)==1;
+  var zoom=new DesktopGpuZoom();string zoomFailed=null;
+  zoom.Failed+=m=>zoomFailed=m;
   engine.Failed+=m=>failed=m;engine.Ended+=()=>ended=true;
+  try
+  {
+  zoom.Apply(1.25);
+  for(int tries=0;tries<50&&zoom.FramesDrawn==0&&zoomFailed==null;tries++)await Task.Delay(50);
+  if(zoom.FramesDrawn==0)throw new Exception(zoomFailed??"Zoom did not present a frame");
   engine.Apply(new StretchRequest{Window=form.Handle,Stretch=4/3.0});
   await Task.Delay(2500);
   var client=form.RectangleToScreen(form.ClientRectangle);long style=(long)GetWindowLongPtr(form.Handle,-16);
   Console.WriteLine("stretched 4:3: client "+client+", borderless "+((style&0x00C00000)==0)+", frames "+engine.FramesDrawn+(failed!=null?", failed: "+failed:""));
-  bool okShape=Math.Abs(client.Width-1440)<=2&&Math.Abs(client.Height-screen.Height)<=2&&Math.Abs(client.Left-(screen.Left+240))<=2&&(style&0x00C00000)==0;
+  int width=StretchShape.Width(screen.Width,4/3.0);
+  bool okShape=Math.Abs(client.Width-width)<=2&&Math.Abs(client.Height-screen.Height)<=2&&Math.Abs(client.Left-(screen.Left+(screen.Width-width)/2))<=2&&(style&0x00C00000)==0;
   long frames=engine.FramesDrawn;
-  engine.Apply(new StretchRequest{Window=form.Handle,Stretch=StretchShape.ForResolution(1280,1024,screen.Width,screen.Height)});
+  long pausedZoom=zoom.FramesDrawn;
+  double narrower=StretchShape.ForResolution(1280,1024,screen.Width,screen.Height);
+  engine.Apply(new StretchRequest{Window=form.Handle,Stretch=narrower});
   await Task.Delay(1500);
   client=form.RectangleToScreen(form.ClientRectangle);
   Console.WriteLine("stretched 5:4: client "+client+", frames "+engine.FramesDrawn);
-  bool okFollow=Math.Abs(client.Width-1350)<=2;
+  bool okFollow=Math.Abs(client.Width-StretchShape.Width(screen.Width,narrower))<=2;
+  if(zoom.FramesDrawn!=pausedZoom)throw new Exception("Zoom continued drawing during Stretch");
+  System.Threading.Volatile.Write(ref fixtureFocused,0);await Task.Delay(350);
+  long pausedStretch=engine.FramesDrawn;
+  await Task.Delay(250);
+  if(engine.FramesDrawn!=pausedStretch)throw new Exception("Stretch continued drawing away from the test window");
+  for(int tries=0;tries<50&&zoom.FramesDrawn==pausedZoom&&zoomFailed==null;tries++)await Task.Delay(50);
+  if(zoom.FramesDrawn==pausedZoom||zoomFailed!=null)throw new Exception(zoomFailed??"Zoom did not resume after Stretch lost focus");
+  System.Threading.Volatile.Write(ref fixtureFocused,1);
+  for(int tries=0;tries<50&&engine.FramesDrawn==pausedStretch&&failed==null;tries++)await Task.Delay(50);
+  if(engine.FramesDrawn==pausedStretch)throw new Exception(failed??"Stretch did not redraw when focus returned");
+  pausedZoom=zoom.FramesDrawn;
   engine.Dispose();await Task.Delay(800);
   var after=form.Bounds;long styleAfter=(long)GetWindowLongPtr(form.Handle,-16);
   Console.WriteLine("back: "+after+" (was "+before+"), style back "+(styleAfter==styleBefore)+", ended "+ended);
   bool okBack=after==before&&styleAfter==styleBefore&&ended;
-  form.Close();
+  for(int tries=0;tries<50&&zoom.FramesDrawn==pausedZoom&&zoomFailed==null;tries++)await Task.Delay(50);
+  if(zoom.FramesDrawn==pausedZoom||zoomFailed!=null)throw new Exception(zoomFailed??"Zoom did not resume after Stretch");
   if(!okShape)throw new Exception("the window did not take the stretch's shape");
   if(frames<5)throw new Exception("the stretch drew no frames");
   if(!okFollow)throw new Exception("the slider's change was not followed");
   if(!okBack)throw new Exception("the window was not put back as it was");
   if(failed!=null)throw new Exception(failed);
-  Console.WriteLine("PASS: window stretch: shape, frames, slider change, put back.");
+  Console.WriteLine("PASS: Zoom hands off to Stretch and resumes after the window size and style are restored.");
+  }
+  finally{engine.Dispose();zoom.Dispose();form.Close();}
  }
  [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtrRaw(IntPtr w,int index);
  static long GetWindowLongPtr(IntPtr w,int index){return GetWindowLongPtrRaw(w,index).ToInt64();}
+ static async Task ProfileDisplayLive()
+ {
+  var main=DisplayService.GetDisplays().First(d=>d.IsPrimary);
+  var initial=DisplayService.GetCurrentMode(main.DeviceName);
+  var choices=DisplayService.GetModes(main.DeviceName)
+      .Where(m=>m.BitsPerPixel==initial.BitsPerPixel&&m.Frequency==initial.Frequency&&m.Width>=1280&&m.Height>=720&&
+                (m.Width!=initial.Width||m.Height!=initial.Height))
+      .OrderBy(m=>Math.Abs((long)m.Width*m.Height-(long)initial.Width*initial.Height)).Take(2).ToArray();
+  if(choices.Length<2)throw new Exception("Two alternate supported monitor modes are needed for the live check.");
+  Func<DisplayMode,bool> matches=expected=>{
+   var now=DisplayService.GetCurrentMode(main.DeviceName);
+   return now!=null&&now.Width==expected.Width&&now.Height==expected.Height&&now.Frequency==expected.Frequency;
+  };
+  StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","profile-display-"+Guid.NewGuid().ToString("N"));
+  Directory.CreateDirectory(StateStore.Folder);
+  var shell=new Shell(true);
+  var prefs=(Preferences)Field(shell,"preferences");
+  prefs.ProfileToast=false;
+  var game=new GameProfile {Name="Display fixture",Executable="fixture.exe",UseResolution=true,
+      ResolutionWidth=choices[0].Width,ResolutionHeight=choices[0].Height,RestoreDisplayOnAltTab=true};
+  Action<string,object[]> call=(name,args)=>typeof(Shell).GetMethod(name,Private).Invoke(shell,args);
+  Action<bool> focus=foreground=>{
+   call("ObserveProfileDisplayFocus",new object[]{foreground});
+   call("ObserveProfileDisplayFocus",new object[]{foreground});
+  };
+  try
+  {
+   shell.TestMode=false;
+   call("ApplyGameExtras",new object[]{game});
+   ((System.Windows.Threading.DispatcherTimer)Field(shell,"profileDisplayTimer")).Stop();
+   Check(matches(initial),"Game display change waits for focus");
+   focus(true);await Task.Delay(250);
+   Check(matches(choices[0]),"Focus applies the saved game resolution");
+   focus(false);await Task.Delay(250);
+   Check(matches(initial),"Focus loss restores the previous resolution");
+   focus(true);await Task.Delay(250);
+   Check(matches(choices[0]),"Focus return reapplies the saved game resolution");
+   call("RestoreAfterGame",new object[0]);
+   Check(matches(initial),"Quitting restores the prior resolution");
+   game.RestoreDisplayOnAltTab=false;
+   call("ApplyGameExtras",new object[]{game});
+   Check(matches(choices[0]),"Game resolution without the Alt+Tab option applies immediately");
+   typeof(Shell).GetField("lastAutoProfile",Private).SetValue(shell,game.Executable);
+   call("ApplyDetectedGameProfile",new object[]{null});
+   Check(matches(initial),"Game exit restores the original mode even with Alt+Tab restore off");
+   call("ApplyGameExtras",new object[]{game});
+   var now=DisplayService.GetCurrentMode(main.DeviceName);
+   var change=DisplayService.Apply(choices[1],now,false,false);
+   Check(change.IsSuccess&&matches(choices[1]),"Manual resolution change was applied");
+   call("RestoreAfterGame",new object[0]);
+   Check(matches(choices[1]),"Quitting preserves the manually changed mode");
+  }
+  finally
+  {
+   try
+   {
+    if(!matches(initial))
+    {
+     var now=DisplayService.GetCurrentMode(main.DeviceName);
+     var restore=DisplayService.Apply(initial,now,false,false);
+     if(!restore.IsSuccess)throw new Exception("Could not restore the original mode: "+restore.ErrorMessage);
+    }
+   }
+   finally{shell.TestMode=true;shell.Close();}
+  }
+  Check(matches(initial),"Live check restored the original monitor mode");
+ }
+
  // A picture of one page of the app (the top of it), to check how it looks without a screenshot of the screen.
  static async Task PageShot(string page)
  {
   StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus-page-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
   var shell=new Shell(true){WindowStartupLocation=WindowStartupLocation.Manual,Left=-20000,Top=0,Width=1280,Height=820,ShowActivated=false};shell.Show();
-  await Task.Delay(900);typeof(Shell).GetMethod("ShowPage",Private).Invoke(shell,new object[]{page});await Task.Delay(1200);
+  await Task.Delay(900);
+  if(page=="Settings")typeof(Shell).GetMethod("SetSettingsOpen",Private).Invoke(shell,new object[]{true});
+  else typeof(Shell).GetMethod("ShowPage",Private).Invoke(shell,new object[]{page});
+  await Task.Delay(1200);
   var root=(FrameworkElement)shell.Content;int w=(int)root.ActualWidth,h=(int)root.ActualHeight;
   var shot=new RenderTargetBitmap(w,h,96,96,PixelFormats.Pbgra32);shot.Render(root);
   var e=new PngBitmapEncoder();e.Frames.Add(BitmapFrame.Create(shot));
@@ -470,7 +553,7 @@ class FocusUiTests
   var watch=System.Diagnostics.Stopwatch.StartNew();
   EventHandler tick=(s,e)=>
   {
-   var shape=bar.Clip as RectangleGeometry;
+   var shape=BarShape(bar) as RectangleGeometry;
    var f=new Frame{Ms=watch.Elapsed.TotalMilliseconds,Clip=shape==null?(Rect?)null:shape.Rect,BarOpacity=bar.Opacity,ContentOpacity=content.Opacity,DockOpacity=dockGlass.Opacity};
    frames.Add(f);
    log.AppendLine(string.Format("{0} {1,6:0.0} ms  clip {2,-28} bar {3:0.00}  content {4:0.00}  pill glass {5:0.00}",name,f.Ms,f.Clip.HasValue?string.Format("{0:0},{1:0} {2:0}x{3:0}",f.Clip.Value.X,f.Clip.Value.Y,f.Clip.Value.Width,f.Clip.Value.Height):"none",f.BarOpacity,f.ContentOpacity,f.DockOpacity));

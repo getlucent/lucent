@@ -1,6 +1,6 @@
 # Lucent 0.6.0 — 4 November 2026
 
-Lucent is now Lucent. The interface uses lowercase **lucent**, while the executable, tray tooltip and Windows product name use **Lucent**. The new abstract folded-light mark has no background in the app. Windows icons use the same mark on a black rounded tile. Existing preferences, saved profiles, favorites, shortcuts and native worker locks retain their previous internal locations for compatibility.
+The interface uses lowercase **lucent**, while the executable, tray tooltip and Windows product name use **Lucent**. The new abstract folded-light mark has no background in the app. Windows icons use the same mark on a black rounded tile. Existing preferences, saved profiles, favorites, shortcuts and native worker locks retain their previous internal locations for compatibility.
 
 ## Interface
 

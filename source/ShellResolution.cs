@@ -25,12 +25,14 @@ namespace Lucent
     // The Resolution page and everything that reads or changes a display mode.
     internal sealed partial class Shell
     {
+        int displaySection;
         FrameworkElement ResolutionPage()
         {
             var stack=new StackPanel {Margin=new Thickness(0,16,0,5)};
-            var title=Text(TabTitle("Resolution"),32,true);title.Margin=new Thickness(0,0,0,22);stack.Children.Add(Compactable(title,title));
             // The displays as the same cards as on the Color page (they used to be a list showing the graphics card's name).
-            stack.Children.Add(MonitorCards("Resolution",new Thickness(0,0,0,16)));
+            var monitors=MonitorCards("Resolution",new Thickness(0,0,0,8));
+            // A single display already has its own live summary below.
+            if(displays.Count>1)stack.Children.Add(monitors);
             var modesPanel=new StackPanel();
             stack.Children.Add(modesPanel);
             Action refresh=null;
@@ -42,16 +44,16 @@ namespace Lucent
                 var currentMode=DisplayService.GetCurrentMode(selected.DeviceName);
                 if(currentMode==null)return;
                 var modes=DisplayService.GetModes(selected.DeviceName);
-                // What the display is doing, the choices that change it, and the tools around it.
-                var main=new StackPanel();
-                main.Children.Add(DisplayHero(modes,currentMode));
-                main.Children.Add(ResolutionChoices(modes,currentMode,refresh));
-                var aside=new StackPanel();
-                aside.Children.Add(StretchCard());
-                aside.Children.Add(BuildResolutionPair(modes,currentMode,refresh));
-                aside.Children.Add(BuildScaling(selected.DeviceName));
-                aside.Children.Add(CustomResolutionCard());
-                modesPanel.Children.Add(ResponsiveColumns(main,aside,1.55));
+                var overview=new StackPanel();
+                var actions=new StackPanel();
+                actions.Children.Add(BuildResolutionPair(modes,currentMode,refresh));
+                actions.Children.Add(CustomResolutionCard());
+                overview.Children.Add(DisplayHero(modes,currentMode));
+                overview.Children.Add(ResponsiveColumns(ResolutionChoices(modes,currentMode,refresh),actions));
+                var stretch=ResponsiveColumns(StretchCard(),BuildScaling(selected.DeviceName));
+                modesPanel.Children.Add(ToolSections(
+                    new[]{"Resolution","Stretch & scaling"},
+                    new FrameworkElement[]{overview,stretch},displaySection,index=>displaySection=index));
             };
             resolutionRefresh=refresh;
             refresh();
@@ -65,35 +67,92 @@ namespace Lucent
             foreach(var shape in known)if(Math.Abs(ratio-shape.Value)<.02)return shape.Key;
             return "Other";
         }
-        // The display drawn to scale in its own shape, beside the numbers that describe it.
+        // Draw in display coordinates so portrait, ultrawide and conventional screens
+        // show their real proportions. The stand stays the same size.
+        static FrameworkElement MonitorModel(DisplayMode mode)
+        {
+            double ratio=mode.Width/(double)Math.Max(1,mode.Height);
+            double width=Math.Min(156,86*ratio),height=width/ratio;
+            var model=new Grid {Width=166,Height=114,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,24,0)};
+            System.Windows.Automation.AutomationProperties.SetName(model,"Active display preview");
+            var silver=new LinearGradientBrush(new GradientStopCollection {
+                new GradientStop(Color.FromRgb(62,64,71),0),new GradientStop(Color.FromRgb(181,183,191),.82),
+                new GradientStop(Color.FromRgb(111,113,120),1)},90);
+            var screen=new StackPanel {VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center};
+            var bezel=new Border {Width=width+7,Height=height+7,Padding=new Thickness(3),BorderThickness=new Thickness(1),
+                BorderBrush=new LinearGradientBrush(Color.FromRgb(162,164,173),Color.FromRgb(74,76,83),90),
+                CornerRadius=new CornerRadius(7),Background=Brushes.Black};
+            var glass=new Grid();
+            glass.Children.Add(new Border {CornerRadius=new CornerRadius(3),
+                Background=new LinearGradientBrush(Color.FromRgb(18,18,19),Color.FromRgb(3,3,4),65)});
+            var light=new RadialGradientBrush {Center=new Point(.88,1.42),GradientOrigin=new Point(.88,1.42),
+                RadiusX=1.225,RadiusY=1.825};
+            light.GradientStops.Add(new GradientStop(Color.FromArgb(0,255,255,255),.793));
+            light.GradientStops.Add(new GradientStop(Color.FromArgb(80,255,255,255),.8));
+            light.GradientStops.Add(new GradientStop(Color.FromArgb(45,255,255,255),.82));
+            light.GradientStops.Add(new GradientStop(Color.FromArgb(6,255,255,255),1));
+            var reflection=new Border {CornerRadius=new CornerRadius(3),Background=light,Opacity=.38};
+            glass.Children.Add(reflection);
+            var mark=Art.Logo(Math.Min(width,height)*.31);
+            mark.HorizontalAlignment=HorizontalAlignment.Center;
+            mark.VerticalAlignment=VerticalAlignment.Center;
+            glass.Children.Add(mark);
+            bezel.Child=glass;
+            model.MouseEnter+=(s,e)=>reflection.BeginAnimation(UIElement.OpacityProperty,
+                new DoubleAnimation(.68,TimeSpan.FromMilliseconds(200)));
+            model.MouseLeave+=(s,e)=>reflection.BeginAnimation(UIElement.OpacityProperty,
+                new DoubleAnimation(.38,TimeSpan.FromMilliseconds(260)));
+            screen.Children.Add(bezel);
+            screen.Children.Add(new Border {Width=24,Height=14,Background=silver});
+            screen.Children.Add(new Border {Width=54,Height=3,CornerRadius=new CornerRadius(2),Background=new SolidColorBrush(Color.FromRgb(181,183,191))});
+            model.Children.Add(screen);return model;
+        }
+        // A circle on a 4:3 source makes stretching and letterboxing visible.
+        static DrawingBrush DisplayPattern(bool calibration)
+        {
+            var art=new DrawingGroup();
+            var bounds=new Rect(0,0,160,120);
+            art.ClipGeometry=new RectangleGeometry(bounds);
+            using(var dc=art.Open())
+            {
+                dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(11,14,55),Color.FromRgb(102,88,228),35),null,bounds);
+                dc.DrawGeometry(new LinearGradientBrush(Color.FromRgb(87,218,255),Color.FromRgb(19,38,151),65),null,
+                    Geometry.Parse("M0,68 C60,98 85,6 160,16 L160,120 0,120 Z"));
+                dc.DrawGeometry(new LinearGradientBrush(Color.FromRgb(7,28,114),Color.FromRgb(97,77,221),35),null,
+                    Geometry.Parse("M0,97 C81,109 95,11 160,16 L160,120 0,120 Z"));
+                dc.DrawGeometry(new LinearGradientBrush(Color.FromRgb(205,163,255),Color.FromRgb(46,27,146),80),null,
+                    Geometry.Parse("M0,112 C80,83 125,128 160,50 L160,120 0,120 Z"));
+                if(calibration)
+                {
+                    var pen=new Pen(new SolidColorBrush(Color.FromArgb(95,255,255,255)),1);
+                    for(int i=1;i<8;i++)dc.DrawLine(pen,new Point(i*20,0),new Point(i*20,120));
+                    for(int i=1;i<6;i++)dc.DrawLine(pen,new Point(0,i*20),new Point(160,i*20));
+                    dc.DrawEllipse(null,new Pen(Brushes.White,3),new Point(80,60),37,37);
+                }
+            }
+            var brush=new DrawingBrush(art){Stretch=Stretch.Fill};brush.Freeze();return brush;
+        }
+
         FrameworkElement DisplayHero(List<DisplayMode> modes,DisplayMode mode)
         {
-            var card=Section("Active display","What Windows reports for this display right now.");
-            double aspect=(double)mode.Width/mode.Height,width=Math.Min(220,132*aspect),height=width/aspect;
-            var screen=new Border {Width=width,Height=height,CornerRadius=new CornerRadius(8),BorderThickness=new Thickness(2),BorderBrush=new SolidColorBrush(Color.FromArgb(110,255,255,255)),Background=new LinearGradientBrush(Color.FromRgb(52,58,72),Color.FromRgb(20,22,28),60)};
-            screen.Child=new TextBlock {Text=AspectName(mode.Width,mode.Height),FontSize=12,FontWeight=FontWeights.SemiBold,Foreground=new SolidColorBrush(Color.FromArgb(150,255,255,255)),HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center};
-            var drawing=new StackPanel {HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Width=232};
-            drawing.Children.Add(screen);
-            drawing.Children.Add(new Border {Width=10,Height=9,Background=new SolidColorBrush(Color.FromArgb(70,255,255,255))});
-            drawing.Children.Add(new Border {Width=58,Height=4,CornerRadius=new CornerRadius(2),Background=new SolidColorBrush(Color.FromArgb(90,255,255,255))});
-            var numbers=new StackPanel {VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(8,0,0,0)};
-            var size=Text(SizeLabel(mode),32,true);
-            size.FontFamily=Design.DisplayFont;
-            size.Margin=new Thickness(0,0,0,10);
-            numbers.Children.Add(size);
-            var facts=new WrapPanel();
-            foreach(string fact in new[]{mode.BitsPerPixel+"-bit color",AspectName(mode.Width,mode.Height),(mode.Width*mode.Height/1000000d).ToString("0.00")+" MP"})
-                facts.Children.Add(new Border {Background=optionSurface,CornerRadius=new CornerRadius(9),Padding=new Thickness(10,5,10,5),Margin=new Thickness(0,0,6,6),Child=new TextBlock {Text=fact,FontSize=12,FontWeight=FontWeights.SemiBold}});
-            numbers.Children.Add(facts);
-            numbers.Children.Add(RefreshPicker(modes,mode));
-            var row=new Grid {Margin=new Thickness(0,14,0,6)};
-            row.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
-            row.ColumnDefinitions.Add(new ColumnDefinition());
-            row.Children.Add(drawing);
-            Grid.SetColumn(numbers,1);
-            row.Children.Add(numbers);
-            card.Children.Add(row);
-            return card;
+            var hero=new Border {Height=144,Margin=new Thickness(0,0,0,14),CornerRadius=new CornerRadius(16),Background=cardSurface};
+            var layout=new DockPanel {Margin=new Thickness(24,0,24,0),VerticalAlignment=VerticalAlignment.Center};
+            var model=MonitorModel(mode);DockPanel.SetDock(model,Dock.Left);layout.Children.Add(model);
+            var rate=RefreshPicker(modes,mode);
+            rate.VerticalAlignment=VerticalAlignment.Center;
+            DockPanel.SetDock(rate,Dock.Right);layout.Children.Add(rate);
+            var info=new StackPanel();
+            var title=Text("Active display",14,true);title.Margin=new Thickness(0);
+            info.Children.Add(title);
+            var size=Text(SizeLabel(mode),32,true);size.Margin=new Thickness(0,4,0,8);info.Children.Add(size);
+            var facts=new StackPanel {Orientation=Orientation.Horizontal};
+            foreach(string fact in new[]{AspectName(mode.Width,mode.Height),mode.BitsPerPixel+"-bit color",(mode.Width*(double)mode.Height/1000000).ToString("0.00")+" MP"})
+            {
+                if(facts.Children.Count>0)facts.Children.Add(new Border {Background=Muted,Opacity=.65,Width=1,Height=12,Margin=new Thickness(12,0,12,0)});
+                facts.Children.Add(new TextBlock {Text=fact,FontSize=13,FontWeight=FontWeights.Medium});
+            }
+            info.Children.Add(facts);info.VerticalAlignment=VerticalAlignment.Center;layout.Children.Add(info);hero.Child=Design.Glass(layout,16);
+            return hero;
         }
         // Sizes grouped by shape, favorites first and the display's own shape ahead of the rest.
         FrameworkElement ResolutionChoices(List<DisplayMode> modes,DisplayMode currentMode,Action refresh)
@@ -104,37 +163,37 @@ namespace Lucent
             string own=AspectName(currentMode.Width,currentMode.Height);
             var groups=sizes.GroupBy(m=>AspectName(m.Width,m.Height)).Select(g=>new{Name=g.Key,Items=g.OrderByDescending(m=>m.Width*m.Height).ToList()})
                 .OrderByDescending(g=>g.Name==own?1:0).ThenBy(g=>g.Name=="Other"?1:0).ThenByDescending(g=>g.Items.Count).ToList();
-            Action<string,List<DisplayMode>> add=(name,items)=>
-            {
-                if(name!=null)
-                {
-                    var heading=Text(name,12,true);
-                    heading.Foreground=Muted;
-                    heading.Margin=new Thickness(0,12,0,6);
-                    card.Children.Add(heading);
-                }
-                var chips=new WrapPanel();
-                foreach(var mode in items)chips.Children.Add(ResolutionChip(mode,currentMode,refresh));
-                card.Children.Add(chips);
-            };
-            if(favorites.Count>0)add("Favorites",favorites);
-            // One shape at a time instead of one long list: a row of shape tabs (the display's own shape first), and only that shape's sizes under it.
             if(groups.Count==0)return card;
-            if(resolutionTab==null||!groups.Any(g=>g.Name==resolutionTab))resolutionTab=groups[0].Name;
-            var tabsHeading=Text("All sizes",12,true);tabsHeading.Foreground=Muted;tabsHeading.Margin=new Thickness(0,14,0,6);
-            card.Children.Add(tabsHeading);
-            var tabs=new WrapPanel {Margin=new Thickness(0,0,0,10)};
+            if(favorites.Count>0)groups.Insert(0,new {Name="Favorites",Items=favorites});
+            if(resolutionTab==null||!groups.Any(g=>g.Name==resolutionTab))resolutionTab=own;
+            if(!groups.Any(g=>g.Name==resolutionTab))resolutionTab=groups[0].Name;
+            var tabs=new UniformGrid {Columns=Math.Min(groups.Count,4),Margin=new Thickness(0,6,-6,8)};
+            var chips=new UniformGrid {Columns=2,Margin=new Thickness(0,0,-8,-8)};
+            var selectors=new List<Button>();
+            Action select=()=>{
+                foreach(var button in selectors)
+                {
+                    bool active=Equals(button.Tag,resolutionTab);
+                    button.Background=active?Brushes.White:optionSurface;
+                    button.Foreground=active?Brushes.Black:Brushes.White;
+                    System.Windows.Automation.AutomationProperties.SetItemStatus(button,active?"Selected":"");
+                }
+                chips.Children.Clear();
+                foreach(var mode in groups.First(g=>g.Name==resolutionTab).Items)
+                    chips.Children.Add(ResolutionChip(mode,currentMode,refresh));
+            };
             foreach(var group in groups)
             {
-                string name=group.Name;bool on=name==resolutionTab;
-                var tab=Action((on?"✓  ":"")+name+"  "+group.Items.Count,()=>{resolutionTab=name;refresh();});
-                tab.Padding=new Thickness(14,7,14,7);tab.Margin=new Thickness(0,0,8,8);
-                if(on)tab.Background=selectionSurface;
+                string name=group.Name;
+                var tab=Action(name,()=>{if(resolutionTab!=name){resolutionTab=name;select();}});
+                tab.Tag=name;tab.Height=34;tab.MinHeight=0;tab.FontSize=12;
+                tab.Padding=new Thickness(2,0,2,0);tab.Margin=new Thickness(0,0,6,6);
+                tab.HorizontalAlignment=HorizontalAlignment.Stretch;tab.HorizontalContentAlignment=HorizontalAlignment.Center;
                 System.Windows.Automation.AutomationProperties.SetName(tab,"Sizes "+name);
-                tabs.Children.Add(tab);
+                selectors.Add(tab);tabs.Children.Add(tab);
             }
-            card.Children.Add(tabs);
-            add(null,groups.First(g=>g.Name==resolutionTab).Items);
+            card.Children.Add(tabs);card.Children.Add(chips);
+            select();
             return card;
         }
         // The shape tab picked in Resolution (kept while the page is rebuilt).
@@ -182,7 +241,7 @@ namespace Lucent
             var layers=new Grid();
             layers.Children.Add(row);
             layers.Children.Add(lift);
-            return new Border {Width=162,Margin=new Thickness(0,0,8,8),CornerRadius=new CornerRadius(10),Background=isActive?selectionSurface:optionSurface,Child=layers,Tag=lift};
+            return new Border {Margin=new Thickness(0,0,8,8),CornerRadius=new CornerRadius(10),Background=isActive?selectionSurface:optionSurface,Child=layers,Tag=lift};
         }
         // Only the rates this display supports at its size and color depth, as a dropdown beside what it is doing now.
         FrameworkElement RefreshPicker(List<DisplayMode> modes,DisplayMode mode)
@@ -190,12 +249,11 @@ namespace Lucent
             var rates=modes.Where(x=>x.Width==mode.Width&&x.Height==mode.Height&&x.BitsPerPixel==mode.BitsPerPixel).Select(x=>x.Frequency).Distinct().OrderByDescending(x=>x).Select(x=>x+" Hz").ToList();
             string now=mode.Frequency+" Hz";
             if(!rates.Contains(now))rates.Insert(0,now);
-            var panel=new StackPanel {Margin=new Thickness(0,6,0,0)};
-            var caption=Text("Refresh rate",12,true);
-            caption.Foreground=Muted;
+            var panel=new StackPanel();
+            var caption=Text("Refresh rate",14,true);
             caption.Margin=new Thickness(0,0,0,6);
             panel.Children.Add(caption);
-            var pick=new ComboBox {ItemsSource=rates,SelectedItem=now,MinHeight=40,Width=176,HorizontalAlignment=HorizontalAlignment.Left,FontSize=14,FontWeight=FontWeights.SemiBold,ItemTemplate=Design.TextTemplate(null),ToolTip="Only the rates this display supports at this size"};
+            var pick=new ComboBox {Background=new SolidColorBrush(Color.FromArgb(175,20,20,24)),ItemsSource=rates,SelectedItem=now,MinHeight=40,Width=176,HorizontalAlignment=HorizontalAlignment.Left,FontSize=14,FontWeight=FontWeights.SemiBold,ItemTemplate=Design.TextTemplate(null),ToolTip="Only the rates this display supports at this size"};
             System.Windows.Automation.AutomationProperties.SetName(pick,"Refresh rate");
             bool busy=false;
             pick.SelectionChanged+=async(s,e)=>
@@ -222,12 +280,14 @@ namespace Lucent
         }
         FrameworkElement CustomResolutionCard()
         {
-            var card=Section("Custom resolutions","Add a size your driver does not list.");
-            card.Children.Add(Action("Open custom resolutions…",()=>
+            var card=Section("Custom resolutions","Add or test a size your display driver doesn't list.");
+            var custom=Action("Open custom resolutions...",()=>
             {
                 if(TestMode)return;
                 using(var dialog=new CustomResolutionDialog())dialog.ShowDialog();
-            }));
+            });
+            custom.Margin=new Thickness(0,8,0,0);custom.HorizontalAlignment=HorizontalAlignment.Stretch;
+            custom.HorizontalContentAlignment=HorizontalAlignment.Center;card.Children.Add(custom);
             return card;
         }
         // Video and Resolution show the same choice, and every display action reads it from here.
@@ -249,6 +309,7 @@ namespace Lucent
         // Resolution can change from a hotkey, the tray, a game or Windows itself, so every view re-reads it.
         void RefreshDisplayViews()
         {
+            if(!TestMode)PlayerBar.FollowDisplay(this,true);
             if(closing)return;
             var fresh=DisplayService.GetDisplays();
             if(!fresh.Select(x=>x.DeviceName).SequenceEqual(displays.Select(x=>x.DeviceName)))
@@ -333,8 +394,15 @@ namespace Lucent
             var pair=Section("Quick switch","");
             var available=modes.Where(m=>m.Frequency==currentMode.Frequency&&m.BitsPerPixel==currentMode.BitsPerPixel)
                 .GroupBy(m=>new{m.Width,m.Height}).Select(g=>g.First()).OrderByDescending(m=>m.Width*m.Height).ToList();
+            // Some drivers omit the active timing from their list of supported modes.
+            // Keep the live size visible without replacing the user's saved pair.
+            if(!available.Any(m=>m.Width==currentMode.Width&&m.Height==currentMode.Height))available.Insert(0,currentMode);
+            var active=available.First(m=>m.Width==currentMode.Width&&m.Height==currentMode.Height);
             var a=new ComboBox {ItemsSource=available,DisplayMemberPath="ResolutionText",SelectedItem=available.FirstOrDefault(m=>m.Width==preferences.PairAWidth&&m.Height==preferences.PairAHeight),MinHeight=40,FontSize=15,FontWeight=FontWeights.SemiBold};
             var b=new ComboBox {ItemsSource=available,DisplayMemberPath="ResolutionText",SelectedItem=available.FirstOrDefault(m=>m.Width==preferences.PairBWidth&&m.Height==preferences.PairBHeight),MinHeight=40,FontSize=15,FontWeight=FontWeights.SemiBold};
+            if(a.SelectedItem==null)a.SelectedItem=active;
+            if(b.SelectedItem==null)b.SelectedItem=active;
+            a.IsEnabled=b.IsEnabled=available.Count>1;
             a.DisplayMemberPath=b.DisplayMemberPath="";a.ItemTemplate=b.ItemTemplate=Design.TextTemplate("ResolutionText");
             // The two sizes side by side, their names above them and a swap mark between the two boxes, level with them.
             var sides=new Grid {Margin=new Thickness(0,8,0,14)};
@@ -357,7 +425,7 @@ namespace Lucent
                 return line;
             };
             var aState=inUse();var bState=inUse();
-            head("FIRST",aState,0);head("SECOND",bState,2);
+            head("First",aState,0);head("Second",bState,2);
             Grid.SetRow(a,1);sides.Children.Add(a);
             Grid.SetRow(b,1);Grid.SetColumn(b,2);sides.Children.Add(b);
             var swap=Design.Icon("Swap",20);swap.Margin=new Thickness(12,0,12,0);swap.VerticalAlignment=VerticalAlignment.Center;swap.Opacity=.7;
@@ -391,44 +459,47 @@ namespace Lucent
             Action update=()=>
             {
                 var first=a.SelectedItem as DisplayMode;var second=b.SelectedItem as DisplayMode;
-                bool valid=first!=null&&second!=null&&(first.Width!=second.Width||first.Height!=second.Height);
+                bool valid=first!=null&&second!=null&&first.Width==preferences.PairAWidth&&first.Height==preferences.PairAHeight&&
+                    second.Width==preferences.PairBWidth&&second.Height==preferences.PairBHeight&&(first.Width!=second.Width||first.Height!=second.Height);
                 toggle.IsEnabled=valid;
-                hint.Text=valid?"":"Pick two different sizes.";
+                hint.Text=valid?"":available.Count<2?"No other sizes available at "+currentMode.Frequency+" Hz.":"Pick two different sizes.";
                 hint.Visibility=valid?Visibility.Collapsed:Visibility.Visible;
                 bool onFirst=first!=null&&currentMode.Width==first.Width&&currentMode.Height==first.Height;
                 bool onSecond=!onFirst&&second!=null&&currentMode.Width==second.Width&&currentMode.Height==second.Height;
                 aState.Visibility=onFirst?Visibility.Visible:Visibility.Hidden;bState.Visibility=onSecond?Visibility.Visible:Visibility.Hidden;
                 if(valid)toggle.Content="Switch to "+SizeLabel(onFirst?second:first);
             };
-            a.SelectionChanged+=(s,e)=>
+            // Once a user edits either size, save the pair they can see together.
+            SelectionChangedEventHandler savePair=(s,e)=>
             {
-                var m=a.SelectedItem as DisplayMode;
-                if(m!=null)
+                var first=a.SelectedItem as DisplayMode;var second=b.SelectedItem as DisplayMode;
+                if(first!=null&&second!=null)
                 {
-                    preferences.PairAWidth=m.Width;
-                    preferences.PairAHeight=m.Height;
+                    preferences.PairAWidth=first.Width;preferences.PairAHeight=first.Height;
+                    preferences.PairBWidth=second.Width;preferences.PairBHeight=second.Height;
                     SaveSoon();
                 }
                 update();
             };
-            b.SelectionChanged+=(s,e)=>
-            {
-                var m=b.SelectedItem as DisplayMode;
-                if(m!=null)
-                {
-                    preferences.PairBWidth=m.Width;
-                    preferences.PairBHeight=m.Height;
-                    SaveSoon();
-                }
-                update();
-            };
+            a.SelectionChanged+=savePair;b.SelectionChanged+=savePair;
             update();return pair;
         }
         static string SizeLabel(DisplayMode mode){return mode.Width+" × "+mode.Height;}
 
+        // Show the same 640 x 480 input on a 1920 x 1080 display in each mode.
+        static FrameworkElement ScalingExample(int mode)
+        {
+            var frame=new Grid {Width=112,Height=63,Background=Brushes.Black,Margin=new Thickness(0,0,0,6),
+                Clip=new RectangleGeometry(new Rect(0,0,112,63),5,5)};
+            var image=new Border {Width=mode==2?112:mode==5?84:mode==8?112d*2/3:112d/3,
+                Height=mode==3?28:mode==8?56:63};
+            image.Background=DisplayPattern(true);
+            frame.Children.Add(image);
+            return frame;
+        }
         FrameworkElement BuildScaling(string device)
         {
-            var card=Section("Scaling","How a lower resolution fills the selected display.");
+            var card=Section("Scaling","Preview of 640 x 480 on a 1920 x 1080 display.");
             var options=new UniformGrid {Columns=2,Margin=new Thickness(0,8,0,8)};card.Children.Add(options);
             var note=Text("Reading display scaling…",12);note.Foreground=Muted;card.Children.Add(note);
             int[] values={5,3,2,8};string[] names={"Aspect ratio","No scaling","Full screen","Integer"};
@@ -438,8 +509,9 @@ namespace Lucent
                 for(int i=0;i<buttons.Count;i++)
                 {
                     bool active=value==values[i]||(value==6&&values[i]==5)||(value==7&&values[i]==3)||(value==1&&values[i]==2);
-                    buttons[i].Content=(active?"✓  ":"")+names[i];
-                    buttons[i].Background=active?selectionSurface:optionSurface;
+                    buttons[i].Background=active?Brushes.White:optionSurface;
+                    buttons[i].Foreground=active?Brushes.Black:Brushes.White;
+                    System.Windows.Automation.AutomationProperties.SetItemStatus(buttons[i],active?"Selected":"");
                 }
             };
             for(int i=0;i<values.Length;i++)
@@ -447,7 +519,14 @@ namespace Lucent
                 int value=values[i];string label=names[i];
                 var button=Action(label,()=>{});
                 button.IsEnabled=false;
+                var example=new StackPanel();
+                example.Children.Add(ScalingExample(value));
+                example.Children.Add(new TextBlock {Text=label,FontWeight=FontWeights.SemiBold,FontSize=13,HorizontalAlignment=HorizontalAlignment.Center});
+                button.Content=example;button.Padding=new Thickness(6,10,6,10);
+                button.HorizontalContentAlignment=HorizontalAlignment.Center;
                 button.HorizontalAlignment=HorizontalAlignment.Stretch;
+                button.Margin=new Thickness(i%2==0?0:4,0,i%2==0?4:0,8);
+                System.Windows.Automation.AutomationProperties.SetName(button,label);
                 buttons.Add(button);
                 options.Children.Add(button);
                 button.Click+=async(s,e)=>

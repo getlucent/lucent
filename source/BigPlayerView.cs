@@ -24,6 +24,8 @@ namespace Lucent
         internal readonly VolumeControl Volume;
         readonly Border coverFrame=new Border {CornerRadius=new CornerRadius(16),Background=Brushes.Black,Effect=new DropShadowEffect {BlurRadius=40,ShadowDepth=12,Opacity=.5,Color=Colors.Black}};
         readonly Grid cover=new Grid {Background=new SolidColorBrush(Color.FromRgb(38,38,41))};
+        readonly Viewbox record=new Viewbox {Child=EmptyArt.Record(200),Margin=new Thickness(28),Stretch=Stretch.Uniform};
+        readonly TranslateTransform columnMove=new TranslateTransform();
         readonly StackPanel column=new StackPanel {HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center};
         readonly LyricsView lyricsView=new LyricsView {HorizontalAlignment=HorizontalAlignment.Right,Visibility=Visibility.Collapsed,Opacity=0};
         // Whether lyrics are wanted, and whether to look them up (never in tests). Set by the app so the choice is remembered.
@@ -32,7 +34,7 @@ namespace Lucent
         // Performance mode: the drifting colors stay still.
         internal static Func<bool> PerformanceMode=()=>false;
         internal void RefreshPerformance(){Backdrop.SetActive(!PerformanceMode());}
-        readonly bool offline;
+        readonly bool offline,inApp;
         bool lyricsOn,lyricsVisible;
         Button lyricsButton;
         Grid lyricsFace;
@@ -48,13 +50,15 @@ namespace Lucent
         readonly TranslateTransform slide=new TranslateTransform();
         readonly ScaleTransform grow=new ScaleTransform(1,1);
         int shownElapsed=-1,shownLength=-1;
-        bool open;
+        bool open,transitioning;
+        RectangleGeometry cornerMask;
 
         // leading and trailing are the buttons in the top corners. inApp is true for the view that covers the main window,
         // where the top edge also drags the window.
         public BigPlayerView(Window owner,bool testMode,FrameworkElement leading,FrameworkElement trailing,bool inApp)
         {
             offline=testMode;
+            this.inApp=inApp;
             Design.SetStill(this,true);
             Visibility=Visibility.Collapsed;
             Opacity=0;
@@ -82,7 +86,7 @@ namespace Lucent
             }
 
             // With no cover (nothing playing, or a song without one), a record turns slowly in its place.
-            cover.Children.Add(new Viewbox {Child=EmptyArt.Record(200),Margin=new Thickness(28),Stretch=Stretch.Uniform});
+            cover.Children.Add(record);
             cover.Children.Add(Core.artwork);
             coverFrame.Child=cover;
             column.Children.Add(coverFrame);
@@ -164,7 +168,15 @@ namespace Lucent
                 trailing.VerticalAlignment=VerticalAlignment.Top;
                 Children.Add(trailing);
             }
-            SizeChanged+=(s,e)=>ApplyLayout(false);
+            SizeChanged+=(s,e)=>
+            {
+                if(cornerMask!=null&&transitioning)
+                {
+                    cornerMask.Rect=new Rect(RenderSize);
+                    OpacityMask=PlayerBar.RevealMask(cornerMask,RenderSize);
+                }
+                ApplyLayout(false);
+            };
         }
         void ShowLyricsButton()
         {
@@ -179,7 +191,7 @@ namespace Lucent
             ShowLyricsButton();
             // The lyrics are kept while switched off (and those of a new song are built ahead, see Prefetch): switching them on again only shows them.
             // (Building every line on the click held the first step of the slide back for a moment, and the slide then rushed to catch up.)
-            if(lyricsOn){LoadLyrics();lyricsView.Settle(Core.progressValue);}
+            if(lyricsOn){LoadLyrics();lyricsView.Settle(Core.progressValue,Core.Track!=null&&Core.Track.Playing);}
             else lyricsToken++;
             ApplyLayout(true);
         }
@@ -200,12 +212,17 @@ namespace Lucent
             {
                 // The column is moved as a picture while it slides (the cover's soft shadow is costly to draw again at every step). The lyrics only fade and
                 // each line already keeps its own picture: a second picture of the whole list had to be drawn on the click, before the slide could start.
-                column.CacheMode=new BitmapCache();
-                if(layoutSettle==null){layoutSettle=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(420)};layoutSettle.Tick+=(s,e)=>{layoutSettle.Stop();column.CacheMode=null;};}
+                if(layoutSettle==null){layoutSettle=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(420)};layoutSettle.Tick+=(s,e)=>{layoutSettle.Stop();UpdateColumnCache();};}
                 layoutSettle.Stop();layoutSettle.Start();
+                UpdateColumnCache();
             }
-            if(animate&&IsVisible)column.BeginAnimation(MarginProperty,new ThicknessAnimation(margin,TimeSpan.FromMilliseconds(320)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
-            else{column.BeginAnimation(MarginProperty,null);column.Margin=margin;}
+            double previous=column.Margin.Left+columnMove.X;
+            column.RenderTransform=columnMove;
+            columnMove.BeginAnimation(TranslateTransform.XProperty,null);
+            column.Margin=margin;
+            if(animate&&IsVisible&&Math.Abs(previous-margin.Left)>.01)
+                columnMove.BeginAnimation(TranslateTransform.XProperty,PlayerBar.Smooth(new DoubleAnimation(previous-margin.Left,0,TimeSpan.FromMilliseconds(320)){
+                    EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop}));
             if(show==lyricsVisible)return;
             lyricsVisible=show;
             if(show)
@@ -246,7 +263,7 @@ namespace Lucent
             lyricsView.SetLyrics(result);
             // Drawn once, unseen (all but see-through, for a few frames): the first drawing of the lines (their letters at this size, their pictures)
             // is the slow part, and done here it is not waiting when lyrics are switched on.
-            lyricsView.Settle(Core.progressValue);
+            lyricsView.Settle(Core.progressValue,Core.Track!=null&&Core.Track.Playing);
             lyricsView.IsHitTestVisible=false;lyricsView.BeginAnimation(OpacityProperty,null);lyricsView.Opacity=.004;lyricsView.Visibility=Visibility.Visible;
             int frames=0;EventHandler drawn=null;
             drawn=(s,e)=>
@@ -276,7 +293,7 @@ namespace Lucent
             int token=++lyricsToken;
             // Already looked up (while the player was open with lyrics off, see Prefetch): shown at once, with no "looking" step in between.
             LyricsResult known;
-            if(!offline&&LyricsService.TryCached(track.Title,track.Artist,out known)){lyricsView.SetLyrics(known);lyricsView.Update(Core.progressValue);return;}
+            if(!offline&&LyricsService.TryCached(track.Title,track.Artist,out known)){lyricsView.SetLyrics(known);lyricsView.Update(Core.progressValue,track.Playing);return;}
             lyricsView.ShowMessage("Looking for lyrics\u2026");
             if(offline)return;
             string title=track.Title,artist=track.Artist;double length=track.Duration;
@@ -287,7 +304,7 @@ namespace Lucent
                 {
                     if(token!=lyricsToken||!lyricsOn)return;
                     lyricsView.SetLyrics(result);
-                    lyricsView.Update(Core.progressValue);
+                    lyricsView.Update(Core.progressValue,Core.Track!=null&&Core.Track.Playing);
                 }));
             });
         }
@@ -298,7 +315,6 @@ namespace Lucent
             column.Width=coverFrame.Width=coverFrame.Height=side;
             cover.Clip=new RectangleGeometry(new Rect(0,0,side,side),16,16);
         }
-        System.Windows.Threading.DispatcherTimer transitionSettle;
         // Lays the player out once without showing it (hidden things are laid out but not drawn), so its first real opening has nothing left to do for the first time.
         internal void Warm()
         {
@@ -310,103 +326,130 @@ namespace Lucent
         // Where the cover of the player bar is, in this view's own coordinates (null when there is no bar to go to). The player grows out of that cover and,
         // closing, shrinks down into it.
         internal Func<Rect?> CoverTarget;
-        Rect? AimAtCover()
+        int transitionMotion;
+        Rect? transitionCover;
+        Size TransitionSize()
         {
-            Rect? target=CoverTarget==null?(Rect?)null:CoverTarget();
-            // Collapsed, it has no size of its own yet; it fills its parent, so that size is the same.
+            // While collapsed, use the space in the parent that the in-app player will fill.
             var parent=VisualTreeHelper.GetParent(this) as FrameworkElement;
-            double width=ActualWidth>0?ActualWidth:parent==null?0:parent.ActualWidth,height=ActualHeight>0?ActualHeight:parent==null?0:parent.ActualHeight;
-            if(target==null||width<=0||height<=0){RenderTransformOrigin=new Point(.07,.96);return null;}
-            var cover=target.Value;
-            RenderTransformOrigin=new Point((cover.X+cover.Width/2)/width,(cover.Y+cover.Height/2)/height);
-            sizeForAim=width;
-            return target;
+            return inApp&&parent!=null?parent.RenderSize:RenderSize;
         }
-        double sizeForAim;
         internal async void SetOpen(bool show)
         {
             if(show==open)return;
             open=show;
-            // While it opens or closes it is moved as one picture, and its drifting colors rest: drawing everything again at every step (the cover's soft shadow,
-            // the lyrics, the colors) made it lag.
-            // Opening, everything but the colors is moved as cached pictures and the colors keep drifting underneath (holding them made the background stop
-            // for the whole opening and start again after). Closing, it is one picture and the colors rest while it fades.
-            if(show){CacheMode=null;CacheLayers(true);Backdrop.Hold(false);}else{CacheLayers(false);CacheMode=new BitmapCache();Backdrop.Hold(true);}
+            int motion=++transitionMotion;
+            bool reversing=transitioning;
+            var size=TransitionSize();
+            if(!reversing)
+            {
+                transitionCover=CoverTarget!=null&&size.Width>0&&size.Height>0?CoverTarget():null;
+                var target=transitionCover.GetValueOrDefault();
+                RenderTransformOrigin=transitionCover.HasValue
+                    ?new Point((target.X+target.Width/2)/size.Width,(target.Y+target.Height/2)/size.Height)
+                    :inApp?new Point(.07,.96):new Point(.5,.5);
+            }
+            IsHitTestVisible=show;
             if(show)
             {
                 Visibility=Visibility.Visible;
                 RefreshPerformance();
                 ApplyLayout(false);
-                var from=AimAtCover();
-                if(from!=null)
-                {
-                    // The exact reverse of closing: the player grows out of the cover on the player bar, from that cover's size, and fades in as it leaves it.
-                    double small=Math.Max(.03,Math.Min(.2,from.Value.Width/sizeForAim));
-                    double start=grow.ScaleX<1&&Opacity>0?grow.ScaleX:small;
-                    // The reverse of closing: out of the cover with rounded corners, the width leading and the height following, the corners squaring off
-                    // as it fills the window.
-                    BeginAnimation(OpacityProperty,PlayerBar.Smooth(new DoubleAnimation(Opacity,1,TimeSpan.FromMilliseconds(140))));
-                    slide.BeginAnimation(TranslateTransform.YProperty,null);slide.Y=0;
-                    grow.BeginAnimation(ScaleTransform.ScaleXProperty,PlayerBar.Smooth(new DoubleAnimation(start,1,TimeSpan.FromMilliseconds(460)){EasingFunction=new PlayerBar.SpringEase(1,.9)}));
-                    grow.BeginAnimation(ScaleTransform.ScaleYProperty,PlayerBar.Smooth(new DoubleAnimation(start,1,TimeSpan.FromMilliseconds(540)){EasingFunction=new PlayerBar.SpringEase(1,.8)}));
-                    RoundCorners(10/start,0,500);
-                    SettleOpen(560);
-                    await Core.Start();
-                    return;
-                }
-                Design.Animate(this,OpacityProperty,Opacity,1,150);
-                slide.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(22,0,TimeSpan.FromMilliseconds(320)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
-                var swell=new DoubleAnimation(.16,1,TimeSpan.FromMilliseconds(520)){EasingFunction=new BackEase{EasingMode=EasingMode.EaseOut,Amplitude=.16}};
-                grow.BeginAnimation(ScaleTransform.ScaleXProperty,swell);grow.BeginAnimation(ScaleTransform.ScaleYProperty,swell);
-                SettleOpen(600);
-                await Core.Start();
-                return;
             }
-            Core.Stop();
-            var aim=AimAtCover();
-            if(aim!=null)
+            else Core.Stop();
+
+            if(Design.Instant)
             {
-                // The player compresses itself into the cover on the player bar: its corners round off as it shrinks (ending as round as that cover), its
-                // height gives way first so it flattens toward the bar before its width follows, all on a soft spring, and it fades only at the very end.
-                double small=Math.Max(.03,Math.Min(.2,aim.Value.Width/ActualWidth));
-                // It fades early and gradually, so it is mostly gone before it is as small as the cover: fading only at the end left a dark rounded blob sliding onto it.
-                var fadeInto=PlayerBar.Smooth(new DoubleAnimation(Opacity,0,TimeSpan.FromMilliseconds(260)){BeginTime=TimeSpan.FromMilliseconds(90),EasingFunction=new SineEase{EasingMode=EasingMode.EaseInOut}});
-                fadeInto.Completed+=(s,e)=>{if(!open){Visibility=Visibility.Collapsed;CacheMode=null;Clip=null;}};
-                BeginAnimation(OpacityProperty,fadeInto);
-                slide.BeginAnimation(TranslateTransform.YProperty,null);slide.Y=0;
-                grow.BeginAnimation(ScaleTransform.ScaleYProperty,PlayerBar.Smooth(new DoubleAnimation(grow.ScaleY,small,TimeSpan.FromMilliseconds(380)){EasingFunction=new PlayerBar.SpringEase(1,1.05)}));
-                grow.BeginAnimation(ScaleTransform.ScaleXProperty,PlayerBar.Smooth(new DoubleAnimation(grow.ScaleX,small,TimeSpan.FromMilliseconds(480)){EasingFunction=new PlayerBar.SpringEase(1,.82)}));
-                RoundCorners(0,10/small,420);
+                CompleteTransition();
+                if(show)await Core.Start();
                 return;
             }
-            var fade=new DoubleAnimation(Opacity,0,TimeSpan.FromMilliseconds(260)){BeginTime=TimeSpan.FromMilliseconds(60)};
-            fade.Completed+=(s,e)=>{if(!open){Visibility=Visibility.Collapsed;CacheMode=null;}};
+
+            // The column keeps the same cache through a reversal. The backdrop stays live during opening.
+            transitioning=true;
+            UpdateColumnCache();
+            Backdrop.Hold(!show);
+            bool cover=transitionCover.HasValue;
+            double small=cover?Math.Max(.03,Math.Min(.2,transitionCover.Value.Width/size.Width)):inApp?.16:.96;
+            double x=show&&!reversing?small:grow.ScaleX;
+            double y=show&&!reversing?small:grow.ScaleY;
+            double restingOffset=cover?0:inApp?22:8;
+            double offset=show&&!reversing?restingOffset:slide.Y;
+            int scaleXTime=show?(cover?460:inApp?520:260):(cover?480:320);
+            int scaleYTime=show&&cover?540:!show&&cover?380:scaleXTime;
+            IEasingFunction xEase=cover?(IEasingFunction)new PlayerBar.SpringEase(1,show?.9:.82)
+                :new CubicEase {EasingMode=show?EasingMode.EaseOut:EasingMode.EaseIn};
+            IEasingFunction yEase=cover?new PlayerBar.SpringEase(1,show?.8:1.05):xEase;
+            var scaleX=PlayerBar.Smooth(new DoubleAnimation(x,show?1:small,TimeSpan.FromMilliseconds(scaleXTime)){EasingFunction=xEase});
+            var scaleY=PlayerBar.Smooth(new DoubleAnimation(y,show?1:small,TimeSpan.FromMilliseconds(scaleYTime)){EasingFunction=yEase});
+            var last=scaleYTime>scaleXTime?scaleY:scaleX;
+            last.Completed+=(s,e)=>{if(motion==transitionMotion)CompleteTransition();};
+            var fade=PlayerBar.Smooth(new DoubleAnimation(Opacity,show?1:0,TimeSpan.FromMilliseconds(show?150:260))
+            {
+                EasingFunction=new SineEase {EasingMode=EasingMode.EaseInOut}
+            });
             BeginAnimation(OpacityProperty,fade);
-            slide.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(0,14,TimeSpan.FromMilliseconds(170)));
-            var shrink=new DoubleAnimation(grow.ScaleX,.16,TimeSpan.FromMilliseconds(320)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseIn}};
-            grow.BeginAnimation(ScaleTransform.ScaleXProperty,shrink);grow.BeginAnimation(ScaleTransform.ScaleYProperty,shrink);
+            slide.BeginAnimation(TranslateTransform.YProperty,PlayerBar.Smooth(new DoubleAnimation(offset,show?0:restingOffset,TimeSpan.FromMilliseconds(240))
+            {
+                EasingFunction=new CubicEase {EasingMode=show?EasingMode.EaseOut:EasingMode.EaseIn}
+            }));
+            if(cover)RoundCorners(size,show&&!reversing?10/small:0,show?0:10/small,show?500:420);
+            grow.BeginAnimation(ScaleTransform.ScaleXProperty,scaleX);
+            grow.BeginAnimation(ScaleTransform.ScaleYProperty,scaleY);
+            if(show)await Core.Start();
         }
         // Rounds the player's corners from one radius to another while it moves (in its own units, so a radius of 10/scale looks 10 pixels round at that
         // scale), and squares them off completely once open.
-        void RoundCorners(double from,double to,int milliseconds)
+        void RoundCorners(Size size,double from,double to,int milliseconds)
         {
-            double w=ActualWidth>0?ActualWidth:sizeForAim,h=ActualHeight>0?ActualHeight:w*.6;
-            if(w<=0||h<=0||Design.Instant){Clip=null;return;}
-            from=Math.Min(from,Math.Min(w,h)/2);to=Math.Min(to,Math.Min(w,h)/2);
-            var shape=new RectangleGeometry(new Rect(0,0,w,h),from,from);
-            Clip=shape;
+            if(size.Width<=0||size.Height<=0)return;
+            double maxRadius=Math.Min(size.Width,size.Height)/2;
+            var shape=cornerMask;
+            if(shape==null)
+            {
+                from=Math.Min(from,maxRadius);
+                shape=new RectangleGeometry(new Rect(size),from,from);
+                cornerMask=shape;OpacityMask=PlayerBar.RevealMask(shape,size);
+            }
             var span=TimeSpan.FromMilliseconds(milliseconds);
-            var round=PlayerBar.Smooth(new DoubleAnimation(from,to,span){EasingFunction=new SineEase{EasingMode=EasingMode.EaseInOut}});
-            if(to<=0)round.Completed+=(s,e)=>{if(open&&ReferenceEquals(Clip,shape))Clip=null;};
+            var round=PlayerBar.Smooth(new DoubleAnimation(shape.RadiusX,Math.Min(to,maxRadius),span){EasingFunction=new SineEase{EasingMode=EasingMode.EaseInOut}});
             shape.BeginAnimation(RectangleGeometry.RadiusXProperty,round);
             shape.BeginAnimation(RectangleGeometry.RadiusYProperty,round);
         }
-        // Once the opening motion is over the player is drawn live again and its colors drift.
-        void CacheLayers(bool on){foreach(UIElement child in Children)if(!ReferenceEquals(child,Backdrop))child.CacheMode=on?new BitmapCache():null;}
-        void SettleOpen(int ms)
+        void UpdateColumnCache()
         {
-            if(transitionSettle==null){transitionSettle=new System.Windows.Threading.DispatcherTimer();transitionSettle.Tick+=(s,e)=>{transitionSettle.Stop();if(open){CacheMode=null;CacheLayers(false);Backdrop.Hold(false);}};}
-            transitionSettle.Stop();transitionSettle.Interval=TimeSpan.FromMilliseconds(ms);transitionSettle.Start();
+            bool cache=transitioning||(layoutSettle!=null&&layoutSettle.IsEnabled);
+            if(cache!=(column.CacheMode!=null))column.CacheMode=cache?new BitmapCache():null;
+        }
+        void CompleteTransition()
+        {
+            if(!open)Visibility=Visibility.Collapsed;
+            Opacity=open?1:0;
+            BeginAnimation(OpacityProperty,null);
+            grow.BeginAnimation(ScaleTransform.ScaleXProperty,null);
+            grow.BeginAnimation(ScaleTransform.ScaleYProperty,null);
+            slide.BeginAnimation(TranslateTransform.YProperty,null);
+            cornerMask=null;OpacityMask=null;
+            transitioning=false;
+            UpdateColumnCache();
+            Backdrop.Hold(false);
+        }
+        internal void PauseForWindowClose()
+        {
+            open=false;
+            transitionMotion++;
+            lyricsToken++;
+            Backdrop.Hold(true);
+            Core.Stop();
+            if(!transitioning)return;
+            SetValue(OpacityProperty,GetValue(OpacityProperty));
+            grow.SetValue(ScaleTransform.ScaleXProperty,grow.GetValue(ScaleTransform.ScaleXProperty));
+            grow.SetValue(ScaleTransform.ScaleYProperty,grow.GetValue(ScaleTransform.ScaleYProperty));
+            slide.SetValue(TranslateTransform.YProperty,slide.GetValue(TranslateTransform.YProperty));
+            BeginAnimation(OpacityProperty,null);
+            grow.BeginAnimation(ScaleTransform.ScaleXProperty,null);
+            grow.BeginAnimation(ScaleTransform.ScaleYProperty,null);
+            slide.BeginAnimation(TranslateTransform.YProperty,null);
         }
         void ShowProgress()
         {
@@ -414,7 +457,7 @@ namespace Lucent
             {
                 var playing=Core.Track;
                 if(playing==null?lyricsSong!=null:(playing.Source+"|"+playing.Title+"|"+playing.Artist)!=lyricsSong)LoadLyrics();
-                if(lyricsVisible)lyricsView.Update(Core.progressValue);
+                if(lyricsVisible)lyricsView.Update(Core.progressValue,playing!=null&&playing.Playing);
             }
             else if(open)Prefetch();
             seek.Seekable=Core.canSeek;
@@ -438,6 +481,7 @@ namespace Lucent
         }
         void ArtworkChanged(BitmapSource image)
         {
+            record.Visibility=image==null?Visibility.Visible:Visibility.Hidden;
             Backdrop.SetCover(image);
             if(image==null)return;
             Design.Animate(cover,OpacityProperty,.3,1,240);

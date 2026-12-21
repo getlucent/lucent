@@ -30,17 +30,22 @@ namespace Lucent
         {
             if(previewPopup==null)return;
             bool showGif=preferences.Artwork&&customBackgroundLoaded;
-            bool animate=preferences.Motion&&!preferences.PerformanceMode&&IsVisible&&WindowState!=WindowState.Minimized&&IsActive&&!settingsOpen;
             Panel.SetZIndex(animatedBackground,1);animatedBackground.Visibility=showGif?Visibility.Visible:Visibility.Collapsed;
             animatedBackground.Opacity=double.IsNaN(preferences.BackgroundOpacity)?.4:Math.Max(.05,Math.Min(1,preferences.BackgroundOpacity));
-            animatedBackground.SetPlaying(showGif&&animate);
             if(gifShade!=null)gifShade.Visibility=showGif?Visibility.Visible:Visibility.Collapsed;
+            ApplyGlassBlur();
             previewPopup.Visibility=previewingBackground?Visibility.Visible:Visibility.Collapsed;
             workspace.IsEnabled=!previewingBackground;
             backgroundPreview.Visibility=previewingBackground?Visibility.Visible:Visibility.Collapsed;
             backgroundPreview.Opacity=PreviewVisibility;
-            backgroundPreview.SetPlaying(previewingBackground&&preferences.Motion&&IsVisible&&WindowState!=WindowState.Minimized&&IsActive);
+            UpdateBackgroundPlayback();
             UpdateAmbientColor();
+        }
+        void UpdateBackgroundPlayback()
+        {
+            bool motion=preferences.Motion&&IsVisible&&WindowState!=WindowState.Minimized&&IsActive&&!movingWindow;
+            animatedBackground.SetPlaying(motion&&!preferences.PerformanceMode&&!SettingsShowing&&preferences.Artwork&&customBackgroundLoaded);
+            backgroundPreview.SetPlaying(motion&&previewingBackground);
         }
         CheckBox artworkToggle;
 

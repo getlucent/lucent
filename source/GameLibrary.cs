@@ -56,8 +56,10 @@ namespace Lucent
         {
             var found=new List<LibraryGame>();
             try{found.AddRange(Steam());}catch(Exception){}
-            try{found.AddRange(Epic());}catch(Exception){}
-            try{found.AddRange(EpicFolders());}catch(Exception){}
+            var epicPaths=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string epicRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"Epic");
+            try{found.AddRange(Epic(epicRoot,epicPaths));}catch(Exception){}
+            try{found.AddRange(EpicFolders(epicPaths));}catch(Exception){}
             try{found.AddRange(Gog());}catch(Exception){}
             try{found.AddRange(Ubisoft());}catch(Exception){}
             try{found.AddRange(EaApp());}catch(Exception){}
@@ -91,38 +93,107 @@ namespace Lucent
                     // Steam lists its own tools and runtimes as apps too.
                     if(Regex.IsMatch(title,@"^(Steamworks|Steam Linux|Proton|Steam Controller|Source SDK)",RegexOptions.IgnoreCase))continue;
                     string dir=Path.Combine(apps,"common",folder.Groups[1].Value);
-                    string exe=BestExecutable(dir);
                     var appId=Regex.Match(Path.GetFileName(manifest),@"appmanifest_(\d+)\.acf");
+                    string cs2=Path.Combine(dir,@"game\bin\win64\cs2.exe");
+                    string exe=appId.Groups[1].Value=="730"&&File.Exists(cs2)?cs2:BestExecutable(dir);
                     if(exe!=null)yield return new LibraryGame {Name=title,Executable=exe,Store="Steam",Launch=appId.Success?"steam://rungameid/"+appId.Groups[1].Value:null};
                 }
             }
         }
-        static IEnumerable<LibraryGame> Epic()
+        static IEnumerable<LibraryGame> Epic(string root,HashSet<string> seen)
         {
-            string manifests=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),"Epic","EpicGamesLauncher","Data","Manifests");
-            if(!Directory.Exists(manifests))yield break;
-            var json=new JavaScriptSerializer{MaxJsonLength=4*1024*1024};
-            foreach(string item in Directory.GetFiles(manifests,"*.item"))
+            var json=new JavaScriptSerializer {MaxJsonLength=4194304};
+            var records=new List<IDictionary<string,object>>();
+            // Epic Launcher v2 appends installation revisions. Keep the latest per install.
+            try
             {
-                IDictionary<string,object> data;
-                try{data=json.DeserializeObject(File.ReadAllText(item)) as IDictionary<string,object>;}catch(Exception){continue;}
-                if(data==null)continue;
-                object name,location,launch,ns,catalogItem,appName;
-                data.TryGetValue("DisplayName",out name);data.TryGetValue("InstallLocation",out location);data.TryGetValue("LaunchExecutable",out launch);
-                data.TryGetValue("CatalogNamespace",out ns);data.TryGetValue("CatalogItemId",out catalogItem);data.TryGetValue("AppName",out appName);
-                string folder=location as string,relative=launch as string,title=name as string;
-                if(string.IsNullOrEmpty(folder)||string.IsNullOrEmpty(relative)||string.IsNullOrEmpty(title))continue;
-                string exe=Path.Combine(folder,relative.Replace('/','\\'));
-                string epicLaunch=ns is string&&catalogItem is string&&appName is string?"com.epicgames.launcher://apps/"+Uri.EscapeDataString((string)ns)+"%3A"+Uri.EscapeDataString((string)catalogItem)+"%3A"+Uri.EscapeDataString((string)appName)+"?action=launch&silent=true":null;
-                if(File.Exists(exe))yield return new LibraryGame {Name=title,Executable=exe,Store="Epic Games",Launch=epicLaunch};
+                var journal=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),"com.epicgames.eglv2","installations.jsonl");
+                var latest=new Dictionary<string,IDictionary<string,object>>(StringComparer.OrdinalIgnoreCase);
+                using(var stream=new FileStream(journal,FileMode.Open,FileAccess.Read,FileShare.ReadWrite|FileShare.Delete))
+                using(var reader=new StreamReader(stream))
+                {
+                    string line;
+                    while((line=reader.ReadLine())!=null)
+                    {
+                        try
+                        {
+                            var row=json.DeserializeObject(line) as IDictionary<string,object>;
+                            if(row==null||!row.ContainsKey("installationId"))continue;
+                            latest[(string)row["installationId"]]=row;
+                        }
+                        catch(Exception){continue;}
+                    }
+                }
+                foreach(var row in latest.Values)
+                {
+                    Func<string,string> field=k=>row.ContainsKey(k)?row[k] as string:null;
+                    if(!row.ContainsKey("complete")||!object.Equals(row["complete"],true))continue;
+                    records.Add(new Dictionary<string,object>{
+                        {"InstallLocation",field("dir")},{"AppName",field("artifactId")},
+                        {"NamespaceId",field("namespace")},{"ItemId",field("itemId")},
+                        {"LaunchExecutable",field("launchExecutable")},{"DisplayName",field("displayName")}});
+                }
+            }
+            catch(IOException){}
+            catch(UnauthorizedAccessException){}
+            string manifests=Path.Combine(root,"EpicGamesLauncher","Data","Manifests");
+            string[] items;
+            try{items=Directory.GetFiles(manifests,"*.item");}catch(Exception){items=new string[0];}
+            foreach(string item in items)
+            {
+                try{records.Add(json.DeserializeObject(File.ReadAllText(item)) as IDictionary<string,object>);}catch(Exception){}
+            }
+            // LauncherInstalled.dat also lists custom libraries without an .item file.
+            try
+            {
+                string path=Path.Combine(root,"UnrealEngineLauncher","LauncherInstalled.dat");
+                var catalog=json.Deserialize<IDictionary<string,object>>(File.ReadAllText(path));
+                var list=catalog["InstallationList"] as System.Collections.IEnumerable;
+                foreach(var entry in list)records.Add(entry as IDictionary<string,object>);
+            }
+            catch(Exception){}
+            foreach(var record in records)
+            {
+                if(record==null)continue;
+                LibraryGame game;
+                try
+                {
+                    Func<string,string> get=k=>record.ContainsKey(k)?record[k] as string:null;
+                    string path=get("InstallLocation"),app=get("AppName")??get("ArtifactId");
+                    if(string.IsNullOrWhiteSpace(path)||!Regex.IsMatch(path,@"^[A-Za-z]:[\\/]")||
+                        object.Equals(record.ContainsKey("bIsIncompleteInstall")?record["bIsIncompleteInstall"]:null,true)||
+                        (record.ContainsKey("bIsApplication")&&object.Equals(record["bIsApplication"],false))||
+                        Regex.IsMatch(app??"",@"^(UE_|UnrealEngine|EpicGamesLauncher|EpicOnlineServices|FortniteEditor|UEFN)",RegexOptions.IgnoreCase))continue;
+                    string folder=Path.GetFullPath(path).TrimEnd('\\');
+                    if(folder.Length<4||seen.Contains(folder)||!Directory.Exists(folder))continue;
+                    string relative=get("LaunchExecutable");
+                    string exe=string.IsNullOrWhiteSpace(relative)?null:Path.GetFullPath(Path.Combine(folder,relative));
+                    if(exe!=null&&(!exe.StartsWith(folder+"\\",StringComparison.OrdinalIgnoreCase)||!exe.EndsWith(".exe",StringComparison.OrdinalIgnoreCase)))continue;
+                    if(!File.Exists(exe))exe=BestExecutable(folder);
+                    if(!File.Exists(exe))continue;
+                    string ns=get("CatalogNamespace")??get("NamespaceId"),id=get("CatalogItemId")??get("ItemId");
+                    string key=string.IsNullOrEmpty(ns)||string.IsNullOrEmpty(id)?app:ns+":"+id+":"+app;
+                    string launch=string.IsNullOrEmpty(app)?null:"com.epicgames.launcher://apps/"+Uri.EscapeDataString(key)+"?action=launch&silent=true";
+                    string title=get("DisplayName");
+                    // Track the game process while launching through Epic's registered URI.
+                    string client=null;
+                    if(app=="Sugar"){title="Rocket League";client=@"Binaries\Win64\RocketLeague.exe";}
+                    if(app=="Fortnite"){title="Fortnite";client=@"FortniteGame\Binaries\Win64\FortniteClient-Win64-Shipping.exe";}
+                    if(client!=null&&File.Exists(Path.Combine(folder,client)))exe=Path.Combine(folder,client);
+                    game=new LibraryGame {Name=string.IsNullOrWhiteSpace(title)?Path.GetFileName(folder):title,Executable=exe,Store="Epic Games",Launch=launch};
+                    seen.Add(folder);
+                }
+                catch(Exception){continue;}
+                yield return game;
             }
         }
         // Epic games whose install record is missing (it happens: Fortnite installed with no record left in Epic's Manifests folder). Every game Epic installs
         // keeps a ".egstore" folder of its own, so each folder like that in an "Epic Games" folder is a game. Its program is picked the usual way; Fortnite is started
         // through the launcher by its well-known app name, others from their program file.
-        static IEnumerable<LibraryGame> EpicFolders()
+        static IEnumerable<LibraryGame> EpicFolders(HashSet<string> seen)
         {
             var roots=new List<string>{Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Epic Games")};
+            roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"Epic Games"));
             foreach(var drive in DriveInfo.GetDrives())
             {
                 try{if(drive.DriveType!=DriveType.Fixed||!drive.IsReady)continue;}catch(Exception){continue;}
@@ -137,8 +208,8 @@ namespace Lucent
                 foreach(string folder in folders)
                 {
                     string name=Path.GetFileName(folder);
-                    if(Regex.IsMatch(name,@"^(Launcher|DirectXRedist|GameInputRedist|.*Redist|Epic Online Services)$",RegexOptions.IgnoreCase))continue;
-                    if(!Directory.Exists(Path.Combine(folder,".egstore")))continue;
+                    if(Regex.IsMatch(name,@"^(UE_.*|Launcher|DirectXRedist|GameInputRedist|.*Redist|Epic Online Services)$",RegexOptions.IgnoreCase))continue;
+                    if(seen.Contains(folder)||!Directory.Exists(Path.Combine(folder,".egstore")))continue;
                     string exe=BestExecutable(folder);
                     if(exe==null)continue;
                     string launch=string.Equals(name,"Fortnite",StringComparison.OrdinalIgnoreCase)?"com.epicgames.launcher://apps/Fortnite?action=launch&silent=true":null;
@@ -323,7 +394,7 @@ namespace Lucent
                 // The game folder itself, its subfolders, and the usual places a game keeps its program inside each.
                 var places=new List<string>{folder};
                 foreach(string sub in Directory.EnumerateDirectories(folder))
-                    if(!Regex.IsMatch(Path.GetFileName(sub),@"^(_?redist|directx|vcredist|dotnet|__installer|engine|launcher|tools|support)$",RegexOptions.IgnoreCase))places.Add(sub);
+                    if(!Regex.IsMatch(Path.GetFileName(sub),@"^(\.egstore|_?redist|directx|vcredist|dotnet|__installer|engine|launcher|tools|support)$",RegexOptions.IgnoreCase))places.Add(sub);
                 foreach(string place in places)
                 {
                     foreach(string inner in new[]{"",@"Binaries\Win64","bin",@"bin\x64","x64","Win64"})

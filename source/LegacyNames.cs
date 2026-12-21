@@ -1,12 +1,10 @@
 namespace Lucent
 {
-    // Lucent used to be called something else. These few names are shared with the versions that are already installed
-    // (they are how two copies find each other, and how a crash is recovered from), so they keep their old spelling. Everything
-    // a person can see is called Lucent.
+    // Keep recovery and display locks compatible with older releases.
     internal static class LegacyNames
     {
-        // Only one copy runs at a time, whichever version it is.
-        public const string SingleInstanceMutex="Local\\resly.Orbital.UI";
+        // The app window belongs to Lucent alone.
+        public const string SingleInstanceMutex="Local\\Lucent.UI";
         // Locks that keep two copies from changing the screen's color or resolution at the same moment.
         public const string SoftwareColorMutex="Local\\resly.SoftwareColor";
         public const string GameVibranceMutex="Local\\Resly.GameVibrance";

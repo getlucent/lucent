@@ -42,6 +42,7 @@ namespace Lucent
         // The window was closed (or the stretch stopped by itself).
         public event Action Ended;
         internal long FramesDrawn;
+        internal Func<IntPtr,bool> ForegroundProbe=InFront;
         public bool Running {get{return worker!=null&&!stopping;}}
 
         public void Apply(StretchRequest next)
@@ -76,6 +77,7 @@ namespace Lucent
         [DllImport("user32.dll",EntryPoint="SetWindowLongPtrW")] static extern IntPtr SetWindowLongPtr(IntPtr w,int index,IntPtr value);
         [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr w,IntPtr after,int x,int y,int cx,int cy,uint flags);
         [DllImport("user32.dll")] static extern bool ClipCursor(ref RECT r);
+        [DllImport("user32.dll")] static extern bool GetClipCursor(out RECT r);
         [DllImport("user32.dll",EntryPoint="ClipCursor")] static extern bool FreeCursor(IntPtr none);
         [DllImport("user32.dll",SetLastError=true)] static extern bool SetWindowDisplayAffinity(IntPtr window,uint affinity);
         [DllImport("Magnification.dll")] static extern bool MagInitialize();
@@ -98,6 +100,29 @@ namespace Lucent
         {
             RECT c;GetClientRect(w,out c);var p=new POINT();ClientToScreen(w,ref p);
             return new System.Drawing.Rectangle(p.X,p.Y,c.Right-c.Left,c.Bottom-c.Top);
+        }
+        sealed class StretchClip : IDisposable
+        {
+            RECT area;
+            bool applied;
+
+            static bool Same(RECT a,RECT b){return a.Left==b.Left&&a.Top==b.Top&&a.Right==b.Right&&a.Bottom==b.Bottom;}
+
+            public void KeepInside(System.Drawing.Rectangle bounds)
+            {
+                var clip=new RECT {Left=bounds.Left,Top=bounds.Top,Right=bounds.Right,Bottom=bounds.Bottom};
+                RECT current;
+                if(GetClipCursor(out current)&&Same(clip,current))return;
+                if(ClipCursor(ref clip)){area=clip;applied=true;}
+            }
+
+            public void Dispose()
+            {
+                if(!applied)return;
+                applied=false;
+                RECT current;
+                if(GetClipCursor(out current)&&Same(current,area))FreeCursor(IntPtr.Zero);
+            }
         }
         // The window borderless, the stretch's width, the screen's full height, centred. True when it has that shape now.
         bool Shape(IntPtr game,System.Drawing.Rectangle screen,double stretch)
@@ -143,6 +168,7 @@ namespace Lucent
             [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr window,IntPtr after,int x,int y,int width,int height,uint flags);
             int revealIn;
             public bool Showing;
+            public bool Revealing {get{return revealIn>0;}}
             public void ShowOnTop(){SetLayeredWindowAttributes(Handle,0,0,2);revealIn=2;Show();Showing=true;SetWindowPos(Handle,new IntPtr(-1),0,0,0,0,0x0001|0x0002|0x0010|0x0040);}
             public void Conceal(){if(Showing){Hide();Showing=false;}}
             public void FrameDrawn(){if(revealIn>0&&--revealIn==0)SetLayeredWindowAttributes(Handle,0,255,2);}
@@ -152,6 +178,7 @@ namespace Lucent
         {
             int failures=0;
             IntPtr game=IntPtr.Zero;
+            var access=DesktopOverlayAccess.Shared;
             try
             {
                 while(!stopping)
@@ -159,10 +186,24 @@ namespace Lucent
                     // another window picked: the one before goes back first
                     if(game!=IntPtr.Zero&&game!=request.Window)PutBack(game);
                     game=request.Window;
+                    if(!IsWindow(game))break;
+                    if(!ForegroundProbe(game)||IsIconic(game))
+                    {
+                        access.SetStretch(this,false);
+                        Thread.Sleep(20);
+                        continue;
+                    }
+                    access.SetStretch(this,true);
+                    if(!access.TryEnter(this)){Thread.Sleep(10);continue;}
                     try
                     {
-                        if(!Session())break;
-                        failures=0;Thread.Sleep(60);
+                        try{if(!Session(game))break;}
+                        finally
+                        {
+                            access.Leave(this);
+                            access.SetStretch(this,false);
+                        }
+                        failures=0;
                     }
                     catch(Exception error)
                     {
@@ -177,24 +218,26 @@ namespace Lucent
             }
             finally
             {
-                try{FreeCursor(IntPtr.Zero);}catch(Exception){}
                 try{PutBack(game);}catch(Exception){}
+                access.Leave(this);
+                access.SetStretch(this,false);
                 stopping=true;
                 var ended=Ended;if(ended!=null)ended();
             }
         }
         // One capture of the game's screen. False when the stretch is over (the window closed, or it was stopped).
-        bool Session()
+        bool Session(IntPtr game)
         {
-            var game=request.Window;
             if(!IsWindow(game))return false;
             var screen=Forms.Screen.FromHandle(game);var bounds=screen.Bounds;
             bool cursorApi=false,cursorHidden=false;
             try
             {
                 cursorApi=MagInitialize();
+                if(!cursorApi)throw new InvalidOperationException("Windows could not start its display tools for Window stretch.");
                 using(var host=new StretchWindow())
                 using(var pointer=new OverlayPointer())
+                using(var cursorClip=new StretchClip())
                 using(var factory=new Factory1())
                 {
                     host.Bounds=bounds;
@@ -219,7 +262,9 @@ namespace Lucent
                     using(var capture=output1.DuplicateOutput(device))
                     using(var renderer=new StretchRenderer(device,factory,host.Handle,bounds.Width,bounds.Height,rotation))
                     {
-                        bool haveFrame=false;double shapedFor=-1;int fights=0;var reshape=Stopwatch.StartNew();var clipClock=Stopwatch.StartNew();
+                        bool haveFrame=false;double shapedFor=-1;int fights=0;
+                        var reshape=Stopwatch.StartNew();var clipClock=Stopwatch.StartNew();
+                        var screenCheck=Stopwatch.StartNew();
                         System.Drawing.Rectangle area=System.Drawing.Rectangle.Empty;
                         while(!stopping)
                         {
@@ -227,38 +272,61 @@ namespace Lucent
                             var wanted=request;
                             if(wanted.Window!=game)return true;          // another window was picked
                             if(!IsWindow(game))return false;             // the game closed
-                            if(Forms.Screen.FromHandle(game).Bounds!=bounds)return true;   // moved to another screen, or the screen changed
-                            bool front=InFront(game);
+                            if(screenCheck.ElapsedMilliseconds>=200)
+                            {
+                                if(Forms.Screen.FromHandle(game).Bounds!=bounds)return true;
+                                screenCheck.Restart();
+                            }
+                            bool front=ForegroundProbe(game)&&!IsIconic(game);
+                            if(!front)return true; // Release the capture and cursor as soon as the game loses focus.
                             // the stretch's shape: at once when it is new (while the slider moves, at most every 120 ms), then kept while the game is in front
                             // (some games put their size back once; it is given again, at most twice a second). A game that keeps taking its own size back
                             // (fullscreen, or run as admin so Lucent may not move it) is told to the player instead of fought over.
-                            if((shapedFor!=wanted.Stretch&&(shapedFor<0||reshape.ElapsedMilliseconds>120))||(front&&!IsIconic(game)&&reshape.ElapsedMilliseconds>500))
+                            if((shapedFor!=wanted.Stretch&&(shapedFor<0||reshape.ElapsedMilliseconds>120))||reshape.ElapsedMilliseconds>500)
                             {
                                 bool changed=shapedFor!=wanted.Stretch;
                                 var now=ClientOnScreen(game);int width=StretchShape.Width(bounds.Width,wanted.Stretch);
                                 bool off=Math.Abs(now.Width-width)>2||Math.Abs(now.Height-bounds.Height)>2||now.Left!=bounds.Left+(bounds.Width-width)/2;
-                                if(changed||off)Shape(game,bounds,wanted.Stretch);
+                                if(!shaped||off)
+                                {
+                                    Shape(game,bounds,wanted.Stretch);
+                                    // The old frame used the previous crop.
+                                    haveFrame=false;
+                                }
                                 fights=changed||!off?0:fights+1;
                                 if(fights>=6)throw new InvalidOperationException("The game keeps its own size, so it was not stretched. Set it to Windowed in its video settings, then stretch it again.");
                                 shapedFor=wanted.Stretch;reshape.Restart();
                             }
-                            if(!front)
+                            area=ClientOnScreen(game);
+                            if(area.Width<16||area.Height<16)
                             {
                                 // alt-tab: the desktop as it is, at once
                                 // (the picture from before is dropped, so coming back never flashes an old frame first)
                                 host.Conceal();pointer.Conceal();haveFrame=false;
                                 if(cursorHidden&&MagShowSystemCursor(true))cursorHidden=false;
-                                FreeCursor(IntPtr.Zero);
+                                cursorClip.Dispose();
                                 Thread.Sleep(15);
                                 continue;
                             }
-                            area=ClientOnScreen(game);
-                            if(area.Width<16||area.Height<16){Thread.Sleep(15);continue;}
-                            if(clipClock.ElapsedMilliseconds>200){var clip=new RECT {Left=area.Left,Top=area.Top,Right=area.Right,Bottom=area.Bottom};ClipCursor(ref clip);clipClock.Restart();}
-                            if(cursorApi&&!cursorHidden&&MagShowSystemCursor(false))cursorHidden=true;
-                            var a=area;var b=bounds;
-                            pointer.Map=p=>new System.Drawing.Point(b.Left+(int)Math.Round((p.X-a.Left)*(double)b.Width/a.Width),b.Top+(int)Math.Round((p.Y-a.Top)*(double)b.Height/a.Height));
-                            pointer.Follow();
+                            if(!cursorHidden)
+                            {
+                                if(!MagShowSystemCursor(false))
+                                    throw new InvalidOperationException("Windows could not hide the pointer for Window stretch.");
+                                cursorHidden=true;
+                                haveFrame=false;
+                                cursorClip.KeepInside(area);
+                                clipClock.Restart();
+                            }
+                            else if(clipClock.ElapsedMilliseconds>200)
+                            {
+                                cursorClip.KeepInside(area);
+                                clipClock.Restart();
+                            }
+                            if(host.Showing&&!host.Revealing)
+                            {
+                                pointer.SetStretchMap(area,bounds);
+                                pointer.Follow();
+                            }
                             OutputDuplicateFrameInformation info;SharpDX.DXGI.Resource resource;
                             var result=capture.TryAcquireNextFrame(host.Showing?6:0,out info,out resource);
                             bool fresh=false;
@@ -273,7 +341,7 @@ namespace Lucent
                                 finally{capture.ReleaseFrame();}
                             }
                             if(!haveFrame){Thread.Sleep(2);continue;}
-                            if(!fresh&&host.Showing)continue;
+                            if(!fresh&&host.Showing&&!host.Revealing)continue;
                             renderer.Present((area.Left-bounds.Left)/(float)bounds.Width,(area.Top-bounds.Top)/(float)bounds.Height,area.Width/(float)bounds.Width,area.Height/(float)bounds.Height);
                             Interlocked.Increment(ref FramesDrawn);
                             if(!host.Showing){host.ShowOnTop();pointer.Raise();}else host.FrameDrawn();
@@ -294,7 +362,22 @@ namespace Lucent
     internal sealed class StretchTarget
     {
         public IntPtr Window;public string Title,Program,Path;public bool Game;
-        public string Label {get{return (Game?"▶  ":"")+(Title.Length>48?Title.Substring(0,47)+"…":Title)+"  ·  "+Program;}}
+        // Keep the executable for matching only. Most games already supply their display name.
+        internal static string CleanName(string name)
+        {
+            return System.Text.RegularExpressions.Regex.Replace((name??"").Trim(),
+                @"(?:[-_ ](?:win(?:dows)?(?:[-_ ]?(?:32|64))?|x64)[-_ ]shipping|[-_]shipping)?(?:\.exe)?$","",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase).Trim();
+        }
+        public string Label
+        {
+            get
+            {
+                string name=CleanName(Title);
+                if(name.Length==0)name=CleanName(Program);
+                return name.Length>48?name.Substring(0,47)+"…":name;
+            }
+        }
         public override string ToString(){return Label;}
     }
     internal static class StretchTargets
@@ -343,15 +426,25 @@ namespace Lucent
             return found;
         }
         internal static IntPtr Front(){return GetForegroundWindow();}
+        internal static uint ForegroundProcessId()
+        {
+            var window=Front();
+            uint pid=0;
+            if(window!=IntPtr.Zero)GetWindowThreadProcessId(window,out pid);
+            return pid;
+        }
     }
 
     // Draws one part of the captured screen (the game's window) over the whole screen.
     internal sealed class StretchRenderer : IDisposable
     {
+        static readonly Lazy<byte[]> vertexCode=new Lazy<byte[]>(()=>DesktopOverlayShader.Compile(Source,"VS","vs_4_0"));
+        static readonly Lazy<byte[]> pixelCode=new Lazy<byte[]>(()=>DesktopOverlayShader.Compile(Source,"Stretch","ps_4_0"));
         readonly Device device;readonly DeviceContext context;readonly SwapChain swap;
         readonly Texture2D current,backBuffer;readonly ShaderResourceView currentView;readonly RenderTargetView target;
         readonly VertexShader vertex;readonly PixelShader shader;readonly SamplerState sampler;readonly SharpDX.Direct3D11.Buffer parameters;
         readonly int width,height,rotation;
+        readonly float[] coordinates=new float[8];
         public StretchRenderer(Device device,Factory1 factory,IntPtr window,int width,int height,int rotation)
         {
             this.device=device;context=device.ImmediateContext;this.width=width;this.height=height;this.rotation=rotation;
@@ -362,20 +455,21 @@ namespace Lucent
             backBuffer=swap.GetBackBuffer<Texture2D>(0);target=new RenderTargetView(device,backBuffer);
             current=new Texture2D(device,new Texture2DDescription {Width=sourceWidth,Height=sourceHeight,MipLevels=1,ArraySize=1,Format=Format.B8G8R8A8_UNorm,SampleDescription=new SampleDescription(1,0),Usage=ResourceUsage.Default,BindFlags=BindFlags.ShaderResource});
             currentView=new ShaderResourceView(device,current);
-            using(var code=ShaderBytecode.Compile(Source,"VS","vs_4_0"))vertex=new VertexShader(device,code);
-            using(var code=ShaderBytecode.Compile(Source,"Stretch","ps_4_0"))shader=new PixelShader(device,code);
+            vertex=new VertexShader(device,vertexCode.Value);
+            shader=new PixelShader(device,pixelCode.Value);
             sampler=new SamplerState(device,new SamplerStateDescription {Filter=Filter.MinMagMipLinear,AddressU=TextureAddressMode.Clamp,AddressV=TextureAddressMode.Clamp,AddressW=TextureAddressMode.Clamp,MaximumLod=float.MaxValue});
             parameters=new SharpDX.Direct3D11.Buffer(device,32,ResourceUsage.Default,BindFlags.ConstantBuffer,CpuAccessFlags.None,ResourceOptionFlags.None,0);
         }
         public void Capture(Texture2D source)
         {
-            context.PixelShader.SetShaderResources(0,new ShaderResourceView[1]);
+            context.PixelShader.SetShaderResource(0,null);
             context.CopyResource(source,current);
         }
         // The window's part of the screen (as fractions of the screen) drawn over all of it; shown at once (not held for the screen's next refresh).
         public void Present(float x,float y,float w,float h)
         {
-            context.UpdateSubresource(new[]{x,y,w,h,rotation,0f,0f,0f},parameters);
+            coordinates[0]=x;coordinates[1]=y;coordinates[2]=w;coordinates[3]=h;coordinates[4]=rotation;
+            context.UpdateSubresource(coordinates,parameters);
             context.InputAssembler.PrimitiveTopology=PrimitiveTopology.TriangleList;
             context.VertexShader.Set(vertex);
             context.PixelShader.SetConstantBuffer(0,parameters);context.PixelShader.SetSampler(0,sampler);
@@ -383,7 +477,7 @@ namespace Lucent
             context.PixelShader.SetShaderResources(0,currentView);context.PixelShader.Set(shader);
             context.Draw(3,0);
             swap.Present(0,PresentFlags.None);
-            context.PixelShader.SetShaderResources(0,new ShaderResourceView[1]);
+            context.PixelShader.SetShaderResource(0,null);
         }
         public void Dispose()
         {

@@ -18,12 +18,12 @@ jobs:
 
       - name: Logic tests
         shell: cmd
-        working-directory: source
+        working-directory: tests
         run: test-local.cmd
 
       # The UI tests open real windows. A hosted runner has no display like a PC, so a failure here is reported but does not fail the job.
       - name: UI tests
         shell: cmd
-        working-directory: source
+        working-directory: tests
         continue-on-error: true
         run: test-ui.cmd

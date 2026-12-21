@@ -27,6 +27,29 @@ class ModernUiTests
   StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","modern-ui-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
   var oldPreferences=new Preferences{MinimizeToTray=true};StateStore.Normalize(oldPreferences);Check(!oldPreferences.MinimizeToTray,"Old tray default was not migrated");oldPreferences.MinimizeToTray=true;StateStore.Normalize(oldPreferences);Check(oldPreferences.MinimizeToTray,"Explicit tray preference was not preserved");
   var shell=new Shell(true){WindowStartupLocation=WindowStartupLocation.Manual,Left=-20000,Top=-20000};shell.Show();
+  if(Environment.GetEnvironmentVariable("LUCENT_VISION_TEST_ONLY")=="1")
+  {
+   await Task.Delay(350);
+   CheckGameVision(shell);
+   Console.WriteLine("PASS: Vision controls, layout and preview");
+   return;
+  }
+  if(Environment.GetEnvironmentVariable("LUCENT_PROFILES_TEST_ONLY")=="1")
+  {
+   await Task.Delay(750);
+   await CheckProfilesPage(shell);
+   await CheckProfiles(shell);
+   Console.WriteLine("PASS: game settings and profile restoration");
+   return;
+  }
+  if(Environment.GetEnvironmentVariable("LUCENT_HEAT_TEST_ONLY")=="1")
+  {
+   await Task.Delay(750);
+   CheckHeat(shell);
+   Console.WriteLine("PASS: CPU temperature and Home controls");
+   return;
+  }
+  if(Environment.GetEnvironmentVariable("LUCENT_TRAY_TEST_ONLY")=="1"){await CheckTrayMenu(shell);Console.WriteLine("PASS: tray menu");return;}
   // Dragging the sides of the window must not lay out the pages that are not showing (that made it lag): they sit out of layout while it is resized, then come back.
   {
    await Task.Delay(800);Call(shell,"ShowPage","Home");shell.UpdateLayout();await Task.Delay(300);
@@ -46,35 +69,40 @@ class ModernUiTests
    var pages=(IDictionary)Field(shell,"pages");var content=(ContentControl)Field(shell,"content");
    Check(((Grid)Field(shell,"workspace")).ColumnDefinitions[0].Width.Value==0,"The page tabs run along the top, so there is no sidebar column");
    Check((string)Field(shell,"page")=="Home","Lucent should open on the Home page");
+   shell.UpdateLayout();
+   var header=(FrameworkElement)Field(shell,"topTrigger");
+   foreach(double x in new[]{.06,.35,.72,.90,.97})
+   {
+    var point=header.TranslatePoint(new Point(header.ActualWidth*x,24),shell);
+    var hit=shell.InputHitTest(point) as Visual;
+    Check(hit!=null&&(hit==header||hit.IsDescendantOf(header)),"Page intercepted the title bar at "+point);
+   }
    Check(shell.Title=="Lucent"&&TextOptions.GetTextFormattingMode(shell)==TextFormattingMode.Ideal&&TextOptions.GetTextHintingMode(shell)==TextHintingMode.Auto,"Brand or unsnapped typography");
    shell.WindowState=WindowState.Minimized;await Task.Delay(60);Check(shell.IsVisible&&shell.ShowInTaskbar,"Default minimize hid the taskbar window");shell.WindowState=WindowState.Normal;
    foreach(Button rail in (IEnumerable)Field(shell,"navigationButtons"))
    {
     Check(((SolidColorBrush)rail.Background).Color.A<=40,"A tab has a heavy selection background");
-    
+
    }
    Call(shell,"ShowPage","Profiles");Func<object> shownPage=()=>((ContentControl)Field(shell,"content")).Content;object original=shownPage();
    Call(shell,"ShowPage","Settings");await Task.Delay(420);Check(shell.SettingsOpen&&ReferenceEquals(original,shownPage()),"Opening settings changed page");
-   var gear=(Button)Field(shell,"settingsRailButton");var modalGear=(Button)Field(shell,"settingsOverlayGear");var surface=(Grid)Field(shell,"windowSurface");
-   Check((gear.TranslatePoint(new Point(),surface)-modalGear.TranslatePoint(new Point(),surface)).Length<.01&&gear.Opacity==0,"Settings gear moved or duplicated");
-   // Pressing scales the gear about its middle; the copy that appears over the settings must still land exactly on it.
-   var shared=(ScaleTransform)gear.RenderTransform;shared.ScaleX=shared.ScaleY=1.12;Call(shell,"PositionSettingsGear");shell.UpdateLayout();
-   Check((gear.TranslatePoint(new Point(gear.ActualWidth/2,gear.ActualHeight/2),surface)-modalGear.TranslatePoint(new Point(modalGear.ActualWidth/2,modalGear.ActualHeight/2),surface)).Length<.01,"The settings gear copy is off while the button is pressed");
-   var unscaledMargin=modalGear.Margin;shared.ScaleX=shared.ScaleY=1;Call(shell,"PositionSettingsGear");shell.UpdateLayout();
-   Check(Math.Abs(modalGear.Margin.Left-unscaledMargin.Left)<.01&&Math.Abs(modalGear.Margin.Top-unscaledMargin.Top)<.01,"Pressing the gear moved the copy by "+(modalGear.Margin.Left-unscaledMargin.Left)+", "+(modalGear.Margin.Top-unscaledMargin.Top));Check(((FrameworkElement)Field(shell,"settingsBackdrop")).IsVisible&&((UIElement)Field(shell,"settingsBackdrop")).Effect is System.Windows.Media.Effects.BlurEffect&&((Grid)Field(shell,"root")).Effect==null,"Settings blur layer missing");
+   var gear=(Button)Field(shell,"settingsRailButton");
+   Check(gear.IsVisible&&gear.Opacity==1&&((UIElement)Field(shell,"settingsGlass")).Opacity==1&&!gear.IsHitTestVisible,"Keep the original gear visible behind Settings and block clicks");
+   Check(!All<Button>((Grid)Field(shell,"settingsLayer")).Any(b=>Equals(b.Tag,"Settings")),"Settings should open without a second gear");
+   Check(((FrameworkElement)Field(shell,"settingsBackdrop")).IsVisible&&((UIElement)Field(shell,"settingsBackdrop")).Effect is System.Windows.Media.Effects.BlurEffect&&((Grid)Field(shell,"root")).Effect==null,"Settings blur layer missing");
    Call(shell,"SelectSettingsCategory","Shortcuts");shell.UpdateLayout();
    var settings=(ContentControl)Field(shell,"settingsContent");
-   var sections=(IDictionary)Field(shell,"settingsSections");Check(sections.Contains("Mini Player")&&sections.Contains("Backgrounds")&&sections.Contains("Stats")&&sections.Contains("General")&&sections.Contains("About")&&!sections.Contains("Playback")&&!sections.Contains("Audio"),"Settings categories do not match requested structure");
+   var sections=(IDictionary)Field(shell,"settingsSections");Check(sections.Contains("Mini Player")&&sections.Contains("Backgrounds")&&sections.Contains("Stats")&&sections.Contains("General")&&sections.Contains("About")&&sections.Contains("Audio")&&!sections.Contains("Screen Sharing")&&!sections.Contains("Playback"),"Settings categories do not match requested structure");
    var key=All<Button>(settings).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Switch resolution shortcut");
    var prefs=(Preferences)Field(shell,"preferences");prefs.SwitchKey=121;
    typeof(Shell).GetField("mediaAccent",Private).SetValue(shell,Color.FromRgb(210,110,35));Call(shell,"UpdateAmbientColor");await Task.Delay(1100);
    var card=(LinearGradientBrush)Field(shell,"cardSurface");var option=(SolidColorBrush)Field(shell,"optionSurface");var tooltip=(SolidColorBrush)Field(shell,"tooltipSurface");
    Check(card.GradientStops.All(stop=>stop.Color!=Color.FromArgb(11,255,255,255)&&stop.Color.R<220&&stop.Color.A<40)&&option.Color==Color.FromArgb(22,255,255,255),"With settings open, the sections keep the color of the music (no gray flash) and options are plain white veils: "+option.Color);
    Check(option.Color.A<160&&((SolidColorBrush)Field(shell,"sidebarSurface")).Color.A<160&&((SolidColorBrush)Field(shell,"displaySurface")).Color.A<160,"Adaptive surfaces hide the backdrop");Check(tooltip.Color.A==255,"Floating tooltip surface must stay opaque");
-   CheckNeutralSettings(shell,sections);
+   CheckSettingsPalette(shell,sections);
    Check(tooltip.Color.R>tooltip.Color.B,"Tooltips do not adapt to artwork");
    typeof(Shell).GetField("mediaAccent",Private).SetValue(shell,Color.FromRgb(35,90,210));Call(shell,"UpdateAmbientColor");await Task.Delay(1100);Check(tooltip.Color.B>tooltip.Color.R,"Tooltip palette did not follow artwork change");
-   prefs.AdaptiveTheme=false;Call(shell,"UpdateAmbientColor");await Task.Delay(1100);Check(option.Color.R==option.Color.B&&tooltip.Color.R==16&&tooltip.Color.B==16,"Disabling adaptation did not restore neutral surfaces: "+tooltip.Color);prefs.AdaptiveTheme=true;Call(shell,"UpdateAmbientColor");
+   prefs.AdaptiveTheme=false;Call(shell,"UpdateAmbientColor");await Task.Delay(1100);Check(((LinearGradientBrush)Field(shell,"settingsSurface")).GradientStops.All(x=>x.Color.A==255),"Settings must be opaque when adaptive colors are off");Check(option.Color.R==option.Color.B&&tooltip.Color.R==16&&tooltip.Color.B==16,"Disabling adaptation did not restore neutral surfaces: "+tooltip.Color);prefs.AdaptiveTheme=true;Call(shell,"UpdateAmbientColor");
    key.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
    key.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(shell),Environment.TickCount,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});
    Check(prefs.SwitchKey==0&&shell.SettingsOpen,"Escape did not unbind without closing settings");
@@ -84,14 +112,15 @@ class ModernUiTests
    var settingsCardElement=(UIElement)Field(shell,"settingsCard");// Closed, the card is hidden and sits a little smaller; the open window resting exactly in place is checked in the shell polish test.
   Check(((Grid)Field(shell,"settingsLayer")).Visibility==Visibility.Hidden||settingsCardElement.RenderTransform==null||settingsCardElement.RenderTransform.Value.IsIdentity,"Settings card is moving while visible after it settled");{var backdropBrush=(VisualBrush)((System.Windows.Shapes.Rectangle)Field(shell,"settingsBackdrop")).Fill;var appRoot=(Grid)Field(shell,"root");Check(backdropBrush.ViewboxUnits==BrushMappingMode.Absolute&&Math.Abs(backdropBrush.Viewbox.Width-(appRoot.ActualWidth+48))<.5&&Math.Abs(backdropBrush.Viewbox.Height-(appRoot.ActualHeight+48))<.5&&backdropBrush.Viewbox.X==-24&&backdropBrush.Viewbox.Y==-24,"Settings backdrop is not mapped one to one onto the page (it looks zoomed)");}
    await CheckSettingsTransition(shell);
-   await CheckScrolling(shell,pages);
+   LucentScroller.SetVisible(false);
+   try{await CheckScrolling(shell,pages);}
+   finally{LucentScroller.SetVisible(prefs.ShowScrollbars);}
    var dockTipButton=(Button)Field(shell,"playerDockButton");var dockTip=(ToolTip)dockTipButton.ToolTip;Check(ToolTipService.GetInitialShowDelay(dockTipButton)==500&&ToolTipService.GetBetweenShowDelay(dockTipButton)==500,"Player tooltip delay");
    var dockPlacement=dockTip.CustomPopupPlacementCallback(new Size(80,30),new Size(32,28),new Point());Check(dockPlacement[0].Point.X==-24&&dockPlacement[0].Point.Y==-38,"The title of a player icon should be centered above it: "+dockPlacement[0].Point);
    var railTip=(ToolTip)((IEnumerable)Field(shell,"navigationButtons")).Cast<Button>().First(b=>(string)b.Tag=="Settings").ToolTip;Check(dockTip.FontSize==railTip.FontSize&&dockTip.FontWeight==railTip.FontWeight&&ReferenceEquals(dockTip.Background,railTip.Background)&&dockTip.Style==railTip.Style,"Player tooltip style differs from the rail");
-   Check(((SolidColorBrush)((ToolTip)modalGear.ToolTip).Background).Color==Color.FromRgb(24,24,26),"Settings gear tooltip inherited adaptive color");
    CheckMediaClock();CheckBackdrop();CheckSmoothText(shell);await CheckButtonMotion(shell,pages);
    Shell.ActivationSignal="Local\\Lucent.Test."+Guid.NewGuid().ToString("N");Check(!Shell.SignalRunningInstance(),"Signal found with nothing listening");Call(shell,"ListenForActivation");shell.WindowState=WindowState.Minimized;await Task.Delay(50);Check(Shell.SignalRunningInstance(),"Second launch could not reach the running app");for(int i=0;i<100&&shell.WindowState!=WindowState.Normal;i++)await Task.Delay(10);Check(shell.WindowState==WindowState.Normal,"Second launch did not bring the app forward");
-   CheckMemorySettling();await CheckBroom(shell);await CheckPlayerDock(shell);await CheckBigPlayer(shell);await CheckLyrics(shell);await CheckRealMedia(shell);CheckSeekBar();CheckSeeking(shell);CheckModes(shell);CheckVolume();await CheckPlayerBar(shell);await CheckPlayerRules(shell);await CheckPopOut(shell);CheckTabNames(shell);await CheckShellPolish(shell);CheckGameVision(shell);CheckHomePage(shell);await CheckDisplayPage(shell);CheckColorPage(shell);await CheckProfilesPage(shell);CheckAnimatedBackground(shell);await CheckBackdropPause();CheckPcAndStats(shell);CheckCrosshairPage(shell);await CheckTabSpam(shell);await CheckSettingsSidebar(shell);await CheckGear(shell);
+   CheckMemorySettling();await CheckBroom(shell);await CheckPlayerDock(shell);await CheckBigPlayer(shell);await CheckLyrics(shell);await CheckRealMedia(shell);CheckSeekBar();CheckSeeking(shell);CheckModes(shell);CheckVolume();await CheckPlayerBar(shell);await CheckPlayerRules(shell);await CheckPopOut(shell);CheckTabNames(shell);await CheckShellPolish(shell);CheckGameVision(shell);CheckHomePage(shell);await CheckDisplayPage(shell);CheckColorPage(shell);await CheckProfilesPage(shell);CheckAnimatedBackground(shell);await CheckBackdropPause();CheckPcAndStats(shell);await CheckCrosshairPage(shell);await CheckTabSpam(shell);await CheckSettingsSidebar(shell);await CheckGear(shell);
    CheckDisplaySelection(shell);await CheckProfiles(shell);CheckShortcutsStayInSync(shell);CheckBoostSelection(shell);CheckBoostBoard(shell);CheckPreferenceRecovery();
    string source=Path.Combine(StateStore.Folder,"original.gif");File.WriteAllBytes(source,Gif);Call(shell,"ShowPage","Backgrounds");
    await (Task)Call(shell,"ImportCustomBackground",source);Check(prefs.CustomBackgrounds.Count==1&&prefs.BackgroundFile!=source,"GIF import/copy");
@@ -174,22 +203,24 @@ class ModernUiTests
    Check(Field(shell,"effects")==null&&Field(shell,"gpuZoom")==null&&Field(shell,"crosshair")==null,"A test enabled live effects");
    var dock=(Button)Field(shell,"playerDockButton");dock.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Field(shell,"mediaPlayer")!=null,"Dock did not open mini player");dock.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Field(shell,"mediaPlayer")==null,"Dock did not close mini player");
    Check(!((IEnumerable)Field(shell,"navigationButtons")).Cast<Button>().Any(button=>Equals(button.Tag,"Music")),"Old music icon remains in rail");
-   Console.WriteLine("PASS: bundled Inter and unsnapped typography, Lucent title, taskbar minimization/migration, transparent rail and centered delayed tooltips, settings categories/shrink/rapid toggles/page preservation, Escape unbinding, managed GIF preview/apply/removal, outline RGB controls, full-width seek endpoints, late artwork refresh, big player, player buttons shown only with media, settings highlight slide, no replay on the current tab, instant play icon and player motion, display selection sync, profile matching and manual picks, shortcut sync, Boost selection, RAM result settling, settings recovery, hidden scrollbars with wheel/keyboard scrolling, neutral settings pixels, translucent adaptive surfaces, backdrop hue/layout/contrast/smoothness, settings transition state, player tooltip parity, media clock behavior and smooth vector text. No live display, playback or process-close action.");
+   Console.WriteLine("PASS: bundled Inter and unsnapped typography, Lucent title, taskbar minimization/migration, transparent rail and centered delayed tooltips, settings categories/shrink/rapid toggles/page preservation, Escape unbinding, managed GIF preview/apply/removal, outline RGB controls, full-width seek endpoints, late artwork refresh, big player, player buttons shown only with media, settings highlight slide, no replay on the current tab, instant play icon and player motion, display selection sync, profile matching and manual picks, shortcut sync, Boost selection, RAM result settling, settings recovery, hidden scrollbars with wheel/keyboard scrolling, adaptive Settings and neutral controls, translucent adaptive surfaces, backdrop hue/layout/contrast/smoothness, settings transition state, player tooltip parity, media clock behavior and smooth vector text. No live display, playback or process-close action.");
   }
   finally{shell.Close();}
  }
- static void CheckNeutralSettings(Shell shell,IDictionary sections)
+ static void CheckSettingsPalette(Shell shell,IDictionary sections)
  {
   var card=(FrameworkElement)Field(shell,"settingsCard");string selected=(string)Field(shell,"settingsCategory");
   foreach(object name in sections.Keys)
   {
    Call(shell,"SelectSettingsCategory",(string)name);shell.UpdateLayout();
-   // About's status dot is a fixed green, not artwork color.
-   foreach(var dot in Visuals<System.Windows.Shapes.Ellipse>(card))dot.Visibility=Visibility.Hidden;
-   var image=new System.Windows.Media.Imaging.RenderTargetBitmap((int)card.ActualWidth,(int)card.ActualHeight,96,96,PixelFormats.Pbgra32);image.Render(card);
-   foreach(var dot in Visuals<System.Windows.Shapes.Ellipse>(card))dot.Visibility=Visibility.Visible;
-   int stride=image.PixelWidth*4;var pixels=new byte[stride*image.PixelHeight];image.CopyPixels(pixels,stride,0);
-   for(int i=0;i<pixels.Length;i+=4)if(pixels[i+3]==255)Check(pixels[i+2]-pixels[i]<=8&&pixels[i]-pixels[i+2]<=8&&Math.Abs(pixels[i+2]-pixels[i+1])<=8,"Settings "+name+" pixel "+i/4+" carries artwork color: "+pixels[i+2]+","+pixels[i+1]+","+pixels[i]);
+   var surface=(LinearGradientBrush)Field(shell,"settingsSurface");
+   Check(surface.GradientStops.All(stop=>stop.Color.A>=148&&stop.Color.A<255&&stop.Color.R<18&&stop.Color.B<18),"Settings should reveal the adaptive backdrop through a dark surface");
+   Check(((SmoothText)Field(shell,"settingsHeading")).Foreground==Brushes.White,"Settings category title should stay white");
+   foreach(string key in new[]{"AdaptiveControlBrush","AdaptiveSelectionBrush","AdaptiveTrackBrush","AdaptiveTooltipBrush"})
+   {
+    var controlColor=((SolidColorBrush)card.FindResource(key)).Color;
+    Check(Math.Abs(controlColor.R-controlColor.B)<=8&&Math.Abs(controlColor.R-controlColor.G)<=8,"Settings control inherited artwork color: "+key);
+   }
   }
   Call(shell,"SelectSettingsCategory",selected);
   var close=All<Button>(card).First(b=>Equals(b.Tag,"Close"));var tip=new ToolTip{Content="Close",PlacementTarget=close};close.ToolTip=tip;tip.IsOpen=true;tip.UpdateLayout();var color=((SolidColorBrush)tip.Background).Color;tip.IsOpen=false;close.ToolTip="Close";Check(color==Color.FromRgb(24,24,26),"Settings tooltips inherit artwork color: "+color);
@@ -214,17 +245,19 @@ class ModernUiTests
   Check(Shell.FindRunningProfile(new[]{new GameProfile{Name="Self",Executable=own}})!=null,"Running executable not matched");
   Check(Shell.FindRunningProfile(new[]{new GameProfile{Name="Copy",Executable=Path.Combine(Path.GetTempPath(),Path.GetFileName(own))}})==null,"Same-named executable elsewhere matched");
   Check(Shell.FindRunningProfile(new[]{new GameProfile{Name="None",Executable=@"C:\nowhere\not-running-"+Guid.NewGuid().ToString("N")+".exe"}})==null,"Absent executable matched");
-  var prefs=(Preferences)Field(shell,"preferences");bool auto=prefs.AutoProfiles;var saved=new GameProfile{Name="Manual",Executable=@"C:\nowhere\idle-game.exe",Look=new Look{Vision="Protanopia",DarkColor="Cyan"}};
+  var prefs=(Preferences)Field(shell,"preferences");var saved=new GameProfile{Name="Manual",Executable=@"C:\nowhere\idle-game.exe",Look=new Look{Vision="Protanopia",DarkColor="Cyan"}};
   // A profile picked by hand stays while no game starts or exits.
-  prefs.AutoProfiles=true;prefs.Profiles.Add(saved);Call(shell,"LoadLook",saved.Look,"Manual");Call(shell,"PollProfiles");await Task.Delay(250);Check((string)Field(shell,"activeProfile")=="Manual","Auto-switch reverted a profile picked by hand");
+  prefs.Profiles.Add(saved);Call(shell,"LoadLook",saved.Look,"Manual");Call(shell,"PollProfiles");await Task.Delay(250);Check((string)Field(shell,"activeProfile")=="Manual","Auto-switch reverted a profile picked by hand");
   // A loaded look updates the choice chips, not only the sliders.
   var chips=(System.Collections.Generic.List<Button>)Field(shell,"visionChoices");Check(((string)chips.First(c=>Equals(c.Tag,"Protanopia")).Content).Contains("\u2713")&&!((string)chips.First(c=>Equals(c.Tag,"Normal")).Content).Contains("\u2713"),"Vision choice did not follow the loaded look");
   var colors=(System.Collections.Generic.List<Button>)Field(shell,"darkColorChoices");Check(((string)colors.First(c=>Equals(c.Tag,"Cyan")).Content).Contains("\u2713"),"Dark color choice did not follow the loaded look");
-  prefs.Profiles.Remove(saved);prefs.AutoProfiles=auto;Call(shell,"LoadLook",prefs.Desktop,"Desktop");
+  prefs.Profiles.Remove(saved);Call(shell,"LoadLook",prefs.Desktop,"Desktop");
  }
  static void CheckShortcutsStayInSync(Shell shell)
  {
-  var fields=(System.Collections.Generic.Dictionary<string,System.Collections.Generic.List<Button>>)Field(shell,"shortcutFields");var zoom=fields["Zoom bind"];Check(zoom.Count==2,"The zoom bind should appear on two pages");
+  var fields=(System.Collections.Generic.Dictionary<string,System.Collections.Generic.List<Button>>)Field(shell,"shortcutFields");
+  Check(fields["Quick panel"].Count==2,"Home and Settings must both offer the quick panel binding");
+  var zoom=fields["Zoom bind"];Check(zoom.Count==2,"The zoom bind should appear on two pages");
   Check(fields["Switch resolution"].Count==2,"("+fields["Switch resolution"].Count+") The quick switch shortcut should be a button on the Display page as well as in Settings");
   var prefs=(Preferences)Field(shell,"preferences");int before=prefs.ZoomBind;var source=PresentationSource.FromVisual(shell);zoom[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
   zoom[0].RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,source,Environment.TickCount,Key.F9){RoutedEvent=Keyboard.PreviewKeyDownEvent});Check(Equals(zoom[0].Content,zoom[1].Content)&&(string)zoom[1].Content=="F9"&&prefs.ZoomBind==(int)System.Windows.Forms.Keys.F9,"Second zoom bind field went stale: "+zoom[1].Content);prefs.ZoomBind=before;
@@ -271,7 +304,32 @@ class ModernUiTests
  {
   // Cleaning swaps the label for just the broom, grays the button out, and does not resize it.
   Call(shell,"ShowPage","Game Boost");shell.UpdateLayout();await Task.Delay(40);
+  var page=(DependencyObject)Field(shell,"content");
+  var graph=new Shell.MemoryHistory();
+  for(int i=0;i<=40;i++)graph.RecordAt(i,8+i*.01);
+  Check(graph.Count==31&&graph.Change=="+307 MB  ·  30 sec","Memory graph should report change for the last 30 seconds");
+  graph.RecordAt(40.3,9);Check(graph.Count==30,"Expired samples should drop when the 30-second window advances");
+  graph.RecordAt(40.6,9);Check(graph.Count==30,"Duplicate memory readings in one second");
+  graph.RecordAt(55,8);Check(graph.Count==1,"Memory history should reset after a gap");
+  var ring=(StatRing)Field(shell,"memoryMeter");
+  Check(ring.IsVisible&&ring.Reading.EndsWith("%"),"Boost memory percentage missing");
+  Visuals<Button>(page).First(b=>Equals(b.Content,"Background apps")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  shell.UpdateLayout();
+  Check(ring.IsVisible&&((Button)Field(shell,"boostScanButton")).IsVisible&&!((Button)Field(shell,"boostCloseButton")).IsVisible,"Scan view should start with no close action");
+  Visuals<Button>(page).First(b=>Equals(b.Content,"Game session")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  var plans=Visuals<ComboBox>((DependencyObject)Field(shell,"content")).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Game session power plan");
+  var settings=shell.PanelSettings;
+  Check(plans.Items.Count>=3&&plans.IsEnabled,"Power picker must include installed plans");
+  plans.SelectedIndex=2;Check(settings.SessionPower&&settings.SessionPlan!=Guid.Empty,"Choosing an installed plan");
+  await Until(()=>Visuals<SmoothText>(page).Any(t=>t.Text=="Next session · "+plans.SelectedItem));
+  plans.SelectedIndex=0;Check(!settings.SessionPower,"Keep current power plan");
+  plans.SelectedIndex=1;Check(settings.SessionPower&&settings.SessionPlan==Guid.Empty,"Automatic power plan");
   var button=Visuals<Button>((DependencyObject)Field(shell,"content")).First(b=>Equals(b.Content,"Clean RAM"));double width=button.ActualWidth,height=button.ActualHeight;object label=button.Content;
+  var done=(FrameworkElement)typeof(Shell).GetMethod("CleanedContent",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,null);
+  button.Content=done;shell.UpdateLayout();
+  done.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
+  Check(done.DesiredSize.Width+button.Padding.Left+button.Padding.Right<=width,"Cleaned RAM text clipped");
+  button.Content=label;shell.UpdateLayout();
   var stop=(Action)Call(shell,"ShowMemoryCleanup",button);shell.UpdateLayout();
   Check(Math.Abs(button.ActualWidth-width)<.01&&Math.Abs(button.ActualHeight-height)<.01,"Clean button resized: "+width+"x"+height+" to "+button.ActualWidth+"x"+button.ActualHeight);
   var busyPanel=button.Content as StackPanel;Check(busyPanel!=null&&busyPanel.Children.Count==1&&busyPanel.Children[0] is Canvas&&!button.IsEnabled,"While cleaning the button should show only the broom and be grayed out");
@@ -279,20 +337,26 @@ class ModernUiTests
   var swing=Visuals<Canvas>(button).Select(c=>c.RenderTransform as RotateTransform).First(r=>r!=null);var puffs=Visuals<System.Windows.Shapes.Ellipse>(button).ToArray();
   Check(swing.HasAnimatedProperties&&puffs.Length==3&&puffs.All(p=>p.HasAnimatedProperties),"Broom is not animating");
   stop();Check(!swing.HasAnimatedProperties&&puffs.All(p=>!p.HasAnimatedProperties),"Broom kept animating after it stopped");
-  button.Content=label;button.IsHitTestVisible=true;((System.Windows.Controls.ProgressBar)Field(shell,"memoryMeter")).BeginAnimation(UIElement.OpacityProperty,null);typeof(Shell).GetField("cleaningMemory",Private).SetValue(shell,false);
+  button.Content=label;button.IsHitTestVisible=true;((StatRing)Field(shell,"memoryMeter")).BeginAnimation(UIElement.OpacityProperty,null);typeof(Shell).GetField("cleaningMemory",Private).SetValue(shell,false);
   Call(shell,"ShowPage","Video");
  }
  static void CheckTabNames(Shell shell)
  {
-  // The sidebar, the tooltips and the page headers all use the new names; the page keys behind them stay put.
-  var expected=new System.Collections.Generic.Dictionary<string,string>{{"Home","Home"},{"Video","Color"},{"Resolution","Display"},{"Profiles","Profiles"},{"Crosshair","Crosshair"},{"Game Boost","Boost"},{"Visual tools","Vision"},{"Settings","Settings"}};
+  // Expanded labels and the compact navigation icon share the same public name.
+  var expected=new System.Collections.Generic.Dictionary<string,string>{{"Home","Home"},{"Video","Color"},{"Resolution","Display"},{"Profiles","Games"},{"Crosshair","Crosshair"},{"Game Boost","Boost"},{"Visual tools","Vision"},{"Settings","Settings"}};
   foreach(Button rail in (IEnumerable)Field(shell,"navigationButtons")){var key=(string)rail.Tag;if(key=="Settings")continue;Check(System.Windows.Automation.AutomationProperties.GetName(rail)==expected[key]&&Visuals<SmoothText>(rail).Any(l=>l.Text==expected[key]),"Tab name for "+key);}
   var aspect=typeof(Shell).GetMethod("AspectName",BindingFlags.Static|BindingFlags.NonPublic);Func<int,int,string> name=(w,h)=>(string)aspect.Invoke(null,new object[]{w,h});
   Check(name(1920,1080)=="16:9"&&name(1366,768)=="16:9"&&name(1680,1050)=="16:10"&&name(1280,1024)=="5:4"&&name(1024,768)=="4:3"&&name(2560,1080)=="21:9"&&name(1600,1024)=="Other","Aspect names");
-  foreach(string key in new[]{"Home","Video","Resolution","Profiles","Crosshair","Game Boost","Visual tools"}){Call(shell,"ShowPage",key);Check(Visuals<SmoothText>((DependencyObject)Field(shell,"content")).Any(t=>t.Text==expected[key]&&t.FontSize>=(((Preferences)Field(shell,"preferences")).Compact?26:30)),"The "+key+" page does not carry its new name");}   // compact mode (the default) draws headings at 86%
+  foreach(string key in new[]{"Home","Video","Resolution","Profiles","Crosshair","Game Boost","Visual tools"})
+  {
+   Call(shell,"ShowPage",key);
+   var icon=(Button)Field(shell,"currentTabIcon");
+   Check(Equals(icon.Tag,key)&&System.Windows.Automation.AutomationProperties.GetName(icon)==expected[key]+", show navigation","Compact tab name for "+key);
+   Check(((FrameworkElement)icon.Content).Width==18,"Compact icon size for "+key);
+  }
   Call(shell,"ShowPage","Video");
  }
- static void CheckCrosshairPage(Shell shell)
+ static async Task CheckCrosshairPage(Shell shell)
  {
   // The Crosshair tab: a builder that follows every control, saved looks and shareable codes. There are no ready-made styles.
   var prefs=(Preferences)Field(shell,"preferences");var before=prefs.Crosshair.Copy();
@@ -320,13 +384,37 @@ class ModernUiTests
   var big=(Image)Field(shell,"crosshairPreview");
   Check(big.Width<=140&&big.Width>=CrosshairRenderer.Extent(prefs.Crosshair)*2+1,"The crosshair preview is the wrong size: "+big.Width);
   Check(!Visuals<SmoothText>(page).Any(t=>t.Text.Contains("enlarged")||t.Text.Contains("opacity")||t.Text=="Actual size"||t.Text.Contains(" px")||t.Text=="Custom"||t.Text.StartsWith("Ring")),"The preview or the shape still shows removed text or a ring");
-  var stageColor=((SolidColorBrush)((Border)VisualTreeHelper.GetParent(big)).Background).Color;Check(Math.Abs(stageColor.B-stageColor.R)<8,"The preview background should be neutral, not blue: "+stageColor);
-  // Every group is a folder with its own arrow: the saved crosshairs under the preview, then the folders on the right, share codes last.
-  var folders=Visuals<Expander>(page).Where(e=>Equals(e.Tag,"Folder")).Select(e=>(string)e.Header).ToArray();
-  Check(string.Join("|",folders)=="Try a style|Your crosshairs|Shape|Appearance|Crosshair codes","The crosshair page folders are wrong: "+string.Join("|",folders));
-  Check(Visuals<Expander>(page).Where(e=>Equals(e.Tag,"Folder")).All(e=>e.Style==(Style)shell.Resources["FolderExpander"])&&shell.Resources["FolderExpander"]!=shell.Resources["InlineExpander"],"The folders should use their own arrow style");
-  var shapeFolder=Visuals<Expander>(page).First(e=>(string)e.Header=="Shape");shapeFolder.IsExpanded=false;Check(!shapeFolder.IsExpanded,"A folder did not close");shapeFolder.IsExpanded=true;
-  prefs.Crosshair.FillColor="#19E5A7";
+  var stage=(Grid)VisualTreeHelper.GetParent(big);
+  Check(Visuals<SmoothText>(page).Any(t=>t.Text=="Presets")&&!Visuals<SmoothText>(page).Any(t=>t.Text=="Pro presets"),"Crosshair preset heading");
+  Check(!Visuals<Button>(page).Any(b=>new[]{"Grid background","Dark background","Light background"}.Contains(label(b))),"Unexpected background selector");
+  var stageColor=((SolidColorBrush)stage.Background).Color;
+  Check(stageColor.R<32&&Math.Abs(stageColor.B-stageColor.R)<8,"The dark preview should be neutral");
+  double initialSize=big.Width;
+  named("Toggle preview magnification").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  Check(big.Width==CrosshairRenderer.Extent(prefs.Crosshair)*2+1,"1x preview should match the renderer");
+  named("Toggle preview magnification").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  shell.UpdateLayout();
+  var center=big.TranslatePoint(new Point(big.ActualWidth/2,big.ActualHeight/2),stage);
+  Check(big.Width==initialSize&&Math.Abs(center.X-stage.ActualWidth/2)<=1&&Math.Abs(center.Y-stage.ActualHeight/2)<=1,"Preview should return to center");
+  foreach(var name in new[]{"Shape","Appearance","Saved","Codes"})
+   Check(Visuals<Button>(page).Any(b=>Equals(b.Content,name)),"Missing crosshair editor "+name);
+  Check(!Visuals<Button>(page).Any(b=>Equals(b.Content,"Gallery")),"Unexpected Crosshair Gallery tab");
+
+  named("Cyan fill").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  Check(prefs.Crosshair.FillColor=="#00FFFF"&&Visuals<TextBox>(page).First(b=>label(b)=="Crosshair hex color").Text=="#00FFFF","Quick colors should update Appearance");
+  var editColor=named("Edit crosshair color");
+  var menu=(System.Windows.Controls.Primitives.Popup)editColor.Tag;
+  var keptName=prefs.Crosshair.Name;
+  editColor.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  await Until(()=>menu.IsOpen&&menu.Child.IsVisible);
+  menu.Child.UpdateLayout();
+  var customHex=Visuals<TextBox>(menu.Child).First(b=>label(b)=="Crosshair hex color");
+  Check(customHex.Text=="#00FFFF"&&prefs.Crosshair.Name==keptName&&editColor.Cursor==Cursors.Hand,"Picker should open on the selected color without changing it");
+  customHex.Text="19e5a7";
+  customHex.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(customHex),Environment.TickCount,Key.Enter){RoutedEvent=Keyboard.KeyDownEvent});
+  Check(prefs.Crosshair.FillColor=="#19E5A7"&&Visuals<TextBox>(page).First(b=>label(b)=="Crosshair hex color").Text=="#19E5A7"&&Visuals<SmoothText>(editColor).Any(t=>t.Text=="#19E5A7"),"Picker should update Quick colors and Appearance");
+  customHex.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(customHex),Environment.TickCount,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});
+  Check(!menu.IsOpen,"Escape should dismiss the color picker");
   var armLength=Visuals<Slider>(page).First(s=>label(s)=="Crosshair arm length");
   armLength.Value=12;Check(prefs.Crosshair.Length==12&&prefs.Crosshair.Name=="Custom"&&prefs.Crosshair.FillColor=="#19E5A7","Moving a slider should change the look and make it custom");
   named("Top arm").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(!prefs.Crosshair.Top,"The top arm did not switch off");
@@ -344,9 +432,10 @@ class ModernUiTests
   var codeBox=Visuals<TextBox>(page).First(b=>label(b)=="Crosshair code");
   Visuals<Button>(page).First(b=>Equals(b.Content,"Copy my code")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(codeBox.Text.StartsWith("LCX1-"),"Copy my code");
   var other=prefs.Crosshair.Copy();other.Length=20;other.Name="Friend";codeBox.Text=CrosshairCode.Encode(other);
-  Visuals<Button>(page).First(b=>Equals(b.Content,"Import")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  Visuals<Button>(page).Single(b=>Equals(b.Content,"Import")&&string.IsNullOrEmpty(label(b))).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
   Check(prefs.Crosshair.Length==20&&prefs.Crosshair.Name=="Friend"&&Math.Abs(armLength.Value-20)<.01&&codeBox.Text=="","Importing a code");
-  codeBox.Text="nope";Visuals<Button>(page).First(b=>Equals(b.Content,"Import")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(prefs.Crosshair.Length==20,"A bad code changed the crosshair");
+  codeBox.Text="nope";Visuals<Button>(page).Single(b=>Equals(b.Content,"Import")&&string.IsNullOrEmpty(label(b))).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(prefs.Crosshair.Length==20,"A bad code changed the crosshair");
+  Visuals<Button>(page).First(b=>Equals(b.Content,"Shape")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
   prefs.Crosshair=before;Call(shell,"SyncCrosshairControls");Call(shell,"ShowPage","Video");
  }
  static async Task CheckDisplayPage(Shell shell)
@@ -357,17 +446,23 @@ class ModernUiTests
   foreach(string heading in new[]{"Active display","Resolution","Quick switch","Scaling","Custom resolutions"})Check(words.Contains(heading),"Display tab is missing "+heading);
   Check(!Visuals<SmoothText>(page).Any(t=>t.Text=="Refresh rate"&&t.FontSize>=20),"Refresh rate should no longer be a card of its own at the bottom");
   var aspect=(string)typeof(Shell).GetMethod("AspectName",BindingFlags.Static|BindingFlags.NonPublic).Invoke(null,new object[]{mode.Width,mode.Height});
+  Check(Visuals<Grid>(page).Any(g=>System.Windows.Automation.AutomationProperties.GetName(g)=="Active display preview"&&g.ActualWidth>0),"Display model missing");
   Check(words.Contains(size)&&words.Contains(aspect),"The active display summary is wrong");
   // The refresh rate is a dropdown inside the Active display card, above the size choices.
   var combo=Visuals<ComboBox>(page).First(c=>System.Windows.Automation.AutomationProperties.GetName(c)=="Refresh rate");
   var rates=combo.Items.Cast<string>().ToArray();
   Check((string)combo.SelectedItem==mode.Frequency+" Hz"&&rates.Contains(mode.Frequency+" Hz")&&rates.Length==rates.Distinct().Count(),"The refresh rate dropdown does not show the current rate: "+combo.SelectedItem+" in "+string.Join(", ",rates));
-  var sizeHeading=Visuals<SmoothText>(page).First(t=>t.Text=="Resolution"&&t.FontSize>=(((Preferences)Field(shell,"preferences")).Compact?16:20));
-  Check(combo.TransformToAncestor((Visual)page).Transform(new Point()).Y<sizeHeading.TransformToAncestor((Visual)page).Transform(new Point()).Y,"The refresh rate is not beside the active display");
+  var sizeHeading=Visuals<SmoothText>(page).First(t=>t.Text=="Resolution"&&t.FontSize>=20);
+  var rateBounds=combo.TransformToAncestor((Visual)page).TransformBounds(new Rect(combo.RenderSize));
+  var sizesOrigin=sizeHeading.TransformToAncestor((Visual)page).Transform(new Point());
+  Check(rateBounds.Right<=sizesOrigin.X||rateBounds.Bottom<=sizesOrigin.Y,"Refresh rate must sit above or to the left of the resolution choices");
   Check(words.Any(w=>w=="\u2713  "+size),"The current size is not marked");
   Check(words.Count(w=>w.Contains(" \u00D7 "))>=2,"The size choices are missing");
   // Hovering a size lights the whole chip; hovering its star lights only the star.
-  var chip=Visuals<Border>(page).First(b=>b.Tag is Border&&b.Width==162);var lift=(Border)chip.Tag;
+  var chips=Visuals<Border>(page).Where(b=>b.Tag is Border&&b.IsVisible&&b.Parent is System.Windows.Controls.Primitives.UniformGrid).ToArray();
+  Check(chips.Length>0&&chips.All(c=>c.ActualWidth>=160&&Math.Abs(c.ActualWidth-chips[0].ActualWidth)<=1),"Resolution choices should fill equal columns");
+  Check(Visuals<Button>(page).Any(b=>b.IsVisible&&Equals(b.Content,"Open custom resolutions...")),"Custom resolutions should be available beside the size choices");
+  var chip=chips[0];var lift=(Border)chip.Tag;
   var chipButtons=Visuals<Button>(chip).ToArray();var star=chipButtons.First(b=>Equals(b.Tag,"Favorite"));var starText=(SmoothText)star.Content;var sizeButton=chipButtons.First(b=>!ReferenceEquals(b,star));
   Func<UIElement,RoutedEvent,MouseEventArgs> mouse=(target,routed)=>new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=routed,Source=target};
   Check(lift.Opacity<.01&&sizeButton.Template.FindName("Glow",sizeButton)==null,"The size button should not glow by itself");
@@ -387,12 +482,28 @@ class ModernUiTests
   var words=Visuals<SmoothText>(page).Select(t=>t.Text).ToArray();
   Check(words.Contains("Vibrance")&&words.Contains("Eye Care")&&words.Contains("Color Blindness"),"The Color tab lost its controls");
   Check(!words.Contains("Manage profiles")&&!words.Contains("Game vision")&&!words.Any(w=>w.Contains("Manage profiles")||w.Contains("Open game vision")||w.Contains("Auto-switch")),"Profiles or Game vision are still on the Color tab");
-  // The right side is no longer empty: one-click looks and eye break reminders.
+  // Color presets and correction controls stay on one page.
   Check(words.Contains("Quick looks")&&words.Contains("Eye Care")&&words.Contains("Color Blindness")&&!words.Contains("Eye breaks"),"The Color tab is missing Quick looks, Eye Care or Color Blindness, or still has Eye breaks: "+string.Join(" | ",words.Take(40)));
   var look=(Look)Field(shell,"current");var keptColor=look.Copy();
   Func<string,Button> preset=n=>Visuals<Button>(page).First(b=>Equals(b.Tag,n));
+  Check(Visuals<SmoothText>(page).First(t=>t.Text=="Quick looks").TextAlignment==TextAlignment.Left,"Quick looks heading should be left aligned");
+  foreach(var name in new[]{"Neutral","Vivid","Warm evening","Night","Reading"})
+  {
+   var chip=preset(name);var caption=(SmoothText)chip.Content;
+   var middle=caption.TranslatePoint(new Point(caption.ActualWidth/2,caption.ActualHeight/2),chip);
+   Check(caption.TextAlignment==TextAlignment.Center&&Math.Abs(middle.X-chip.ActualWidth/2)<=1&&Math.Abs(middle.Y-chip.ActualHeight/2)<=1,"Quick look label should be centered: "+name);
+  }
   preset("Night").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Math.Abs(look.Red-62)<.01&&Math.Abs(look.Dim-35)<.01&&Math.Abs(look.Saturation-100)<.01,"The Night look did not set the sliders: "+look.Red+", "+look.Dim);
   preset("Vivid").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Math.Abs(look.Saturation-170)<.01&&look.Red==0&&look.Dim==0,"The Vivid look did not reset the others");
+  var lookName=(SmoothText)Field(shell,"colorLookName");
+  var compare=Visuals<Button>(page).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Hold to compare");
+  Check(lookName.Text=="Vivid"&&System.Windows.Automation.AutomationProperties.GetItemStatus(preset("Vivid"))=="Selected","Quick look selection did not update");
+  compare.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent});
+  Check(lookName.Text=="Original"&&shell.EffectiveLook().Saturation==100&&look.Saturation==170,"Compare must temporarily bypass the color effect");
+  compare.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=UIElement.PreviewMouseLeftButtonUpEvent});
+  Check(lookName.Text=="Vivid"&&!(bool)Field(shell,"comparing"),"Releasing Compare must restore the selected look");
+  Visuals<Slider>(page).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Vibrance").Value=145;
+  Check(lookName.Text=="Custom"&&System.Windows.Automation.AutomationProperties.GetItemStatus(preset("Vivid"))=="","Manual adjustments must clear the quick look");
   preset("Neutral").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(look.Saturation==100&&look.Red==0&&look.Dim==0,"The Neutral look did not clear everything");
   Check(ColorMath.Equal(ColorMath.Build(look),ColorMath.Identity()),"Neutral should leave the display untouched");
   Call(shell,"LoadLook",keptColor,"Desktop");
@@ -400,45 +511,245 @@ class ModernUiTests
  }
  static async Task CheckProfilesPage(Shell shell)
  {
+  var grid=new Shell.GameGrid();
+  for(int n=0;n<9;n++)grid.Children.Add(new Border{Height=142});
+  foreach(int width in new[]{1114,898,762})
+  {
+   grid.Measure(new Size(width,double.PositiveInfinity));grid.Arrange(new Rect(0,0,width,grid.DesiredSize.Height));
+   var slots=grid.Children.Cast<FrameworkElement>().Select(x=>System.Windows.Controls.Primitives.LayoutInformation.GetLayoutSlot(x)).ToList();
+   Check(slots.All(r=>r.Height>r.Width)&&slots.Last().Top>0,"Portrait covers must wrap at library widths");
+   foreach(var row in slots.GroupBy(x=>x.Top))
+    Check(Math.Abs(row.First().Left-(width-row.Last().Right))<1.1,"Game row has uneven outer margins");
+  }
   // The remade Game profiles tab: one automatic switch, then one row per look with plain actions.
-  var prefs=(Preferences)Field(shell,"preferences");var kept=prefs.Profiles.ToList();var keptAuto=prefs.AutoProfiles;
+  var prefs=(Preferences)Field(shell,"preferences");var kept=prefs.Profiles.ToList();
   Call(shell,"LoadLook",prefs.Desktop,"Desktop");prefs.Profiles.Clear();Call(shell,"ShowPage","Profiles");Call(shell,"RefreshProfiles");shell.UpdateLayout();var page=(DependencyObject)Field(shell,"content");
   Func<string[]> words=()=>Visuals<SmoothText>(page).Select(t=>t.Text).ToArray();
   Func<string,Button> named=n=>Visuals<Button>(page).First(b=>Equals(b.Content,n)||System.Windows.Automation.AutomationProperties.GetName(b)==n);
-  foreach(string expected in new[]{"Switch automatically","Your profiles","Desktop","In use"})Check(words().Contains(expected),"Profiles is missing "+expected);
+  named("Game settings").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Check(words().Contains("Game settings")&&!words().Contains("Desktop"),"Game Settings should open without a Desktop row");
   // The profile list always ends with the Add game profile button (it opens the list of your games).
-  Check(words().Contains("Add game profile")&&Visuals<Button>(page).Any(b=>Equals(b.Content,"+   Add another game")),"The profiles list does not offer Add game profile");
+  Check(words().Contains("Add game profile")&&Visuals<Button>(page).Any(b=>Equals(b.Content,"+  Add game")),"The profiles list does not offer Add game profile");
   Check(!words().Contains("Load look")&&!words().Contains("Save current look")&&!words().Contains("Use desktop"),"The old confusing buttons are still there");
   var game=new GameProfile{Name="Test game",Executable=@"C:\Games\Test\game.exe",Look=new Look{Saturation=130}};prefs.Profiles.Add(game);Call(shell,"RefreshProfiles");shell.UpdateLayout();
-  Check(words().Contains("Test game")&&words().Contains("game.exe")&&!words().Any(w=>w.StartsWith("No profiles yet")),"A game did not appear as a row");
-  Check(Visuals<Button>(page).Count(b=>Equals(b.Content,"Use"))==1&&Visuals<Button>(page).Any(b=>Equals(b.Content,"Update look")),"A game row should offer Use and Update look");
-  // Using a look marks it as in use, and the desktop row offers a way back.
-  named("Use").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Check(words().Contains("Test game")&&!words().Contains("game.exe")&&!words().Contains("Vibrance 130%")&&!words().Any(w=>w.StartsWith("No profiles yet")),"The game header should omit the vibrance summary");
+  var profileList=(StackPanel)Field(shell,"profilesList");
+  Action checkTitleCenter=()=>{
+   var card=profileList.Children.OfType<Border>().First(b=>Equals(b.Tag,"Test game"));
+   var title=Visuals<SmoothText>(card).First(t=>t.Text=="Test game");
+   var header=(DockPanel)((Panel)title.Parent).Parent;
+   var icon=header.Children.OfType<Border>().First();
+   var ink=VisualTreeHelper.GetDescendantBounds(title);
+   double titleY=title.TranslatePoint(new Point(ink.X,ink.Y+ink.Height/2),header).Y;
+   double iconY=icon.TranslatePoint(new Point(0,icon.ActualHeight/2),header).Y;
+   Check(title.TextAlignment==TextAlignment.Left&&title.TranslatePoint(new Point(),header).X>=icon.ActualWidth,"Game title should sit to the left beside its icon");
+   Check(Math.Abs(titleY-iconY)<=1,"The game name is vertically offset by "+(titleY-iconY)+" DIPs");
+  };
+  checkTitleCenter();
+  game.Look.Dim=20;Call(shell,"RefreshProfiles");shell.UpdateLayout();
+  checkTitleCenter();
+  game.Look.Dim=0;Call(shell,"RefreshProfiles");shell.UpdateLayout();
+  Check(!Visuals<Button>(profileList).Any(b=>Equals(b.Content,"Use")||Equals(b.Content,"Update look")||Equals(b.Content,"Play")),"Game settings rows should omit Play, Use, and Update look");
+  named("Game settings for Test game").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Func<DependencyObject,string> automation=x=>System.Windows.Automation.AutomationProperties.GetName(x);
+  foreach(var section in new[]{"Display","Game session","Audio","Crosshair"})Check(words().Contains(section),"Profile section missing: "+section);
+  var windowStretch=Visuals<CheckBox>(page).First(x=>automation(x)=="Window stretch");
+  Check(windowStretch.IsVisible,"Window stretch toggle is missing from the game");
+  var displayRestore=Visuals<CheckBox>(page).First(x=>automation(x)=="Restore display on Alt+Tab");
+  Check(!displayRestore.IsEnabled&&displayRestore.IsChecked==false,"Alt+Tab should be optional and require a saved display mode");
+  game.UseResolution=true;game.ResolutionWidth=1920;game.ResolutionHeight=1080;
+  Call(shell,"RefreshProfiles");shell.UpdateLayout();
+  displayRestore=Visuals<CheckBox>(page).First(x=>automation(x)=="Restore display on Alt+Tab");
+  Check(displayRestore.IsEnabled,"Alt+Tab should be available with a saved resolution");
+  displayRestore.IsChecked=true;displayRestore.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  Check(game.RestoreDisplayOnAltTab,"Alt+Tab display preference was not saved to the game");
+  var stretchToggle=Visuals<CheckBox>(page).First(x=>automation(x)=="Window stretch");
+  stretchToggle.IsChecked=true;stretchToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  var editor=Visuals<TextBox>(page).First(x=>automation(x)=="Stretch width in pixels");
+  editor.Focus();editor.SelectAll();editor.SelectedText="1440";shell.UpdateLayout();
+  var dimensions=(DockPanel)((Grid)editor.Parent).Parent;
+  var widthLabel=Visuals<SmoothText>(dimensions).Single(t=>t.Text=="1440");
+  var heightLabel=Visuals<SmoothText>(dimensions).Single(t=>t.Text=="× 1080");
+  Check(widthLabel.FontFamily.Equals(heightLabel.FontFamily)&&widthLabel.FontSize==heightLabel.FontSize&&widthLabel.FontWeight==heightLabel.FontWeight&&
+        Math.Abs(widthLabel.TranslatePoint(new Point(),dimensions).Y-heightLabel.TranslatePoint(new Point(),dimensions).Y)<=.5,
+        "Stretch numbers should use the same typeface and baseline while editing");
+  Check(Math.Abs(game.Stretch-1920d/1440)<.00001,"Stretch did not save the edited width");
+  editor.SelectAll();editor.SelectedText="1600";shell.UpdateLayout();
+  Check(widthLabel.Text=="1600"&&heightLabel.Text=="× 1080","Edited stretch width must render immediately");
+  stretchToggle.IsChecked=false;stretchToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  game.UseResolution=false;
+  var otherGame=new GameProfile{Name="Second game",Executable=@"C:\Games\Second\game.exe",Look=new Look()};
+  prefs.Profiles.Add(otherGame);Call(shell,"RefreshProfiles");shell.UpdateLayout();
+  var firstHeader=named("Game settings for Test game");
+  var secondHeader=named("Game settings for Second game");
+  secondHeader.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Check(firstHeader.IsVisible&&secondHeader.IsVisible&&Visuals<ComboBox>(page).Any(x=>automation(x)=="Resolution for Second game")
+    &&!Visuals<ComboBox>(page).Any(x=>automation(x)=="Resolution for Test game"),"Switching games should keep both headers and show just the selected settings");
+  secondHeader.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Check(!Visuals<ComboBox>(page).Any(x=>automation(x)=="Resolution for Second game"),"Clicking the open game should close its settings");
+  firstHeader.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  checkTitleCenter();
+  prefs.Profiles.Remove(otherGame);Call(shell,"RefreshProfiles");shell.UpdateLayout();
+  var vibrance=Visuals<Slider>(page).First(x=>automation(x)=="Vibrance for Test game");
+  double desktopVibrance=shell.PanelVibrance;
+  named("Use current vibrance for Test game").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  Check(game.InheritVibrance&&game.ResolveLook(165).Saturation==165&&game.ResolveLook(116).Saturation==116,"Auto vibrance must resolve at launch");
+  Check(ProfileCode.Decode(ProfileCode.Encode(game)).InheritVibrance,"Auto vibrance must survive export");
+  vibrance.Value=149;
+  Check(!game.InheritVibrance&&game.Look.Saturation==149&&shell.PanelVibrance==desktopVibrance,"Editing an inactive game should only update its saved vibrance");
+  var widthBox=Visuals<TextBox>(page).First(x=>automation(x)=="Stretch width in pixels");
+  var fixedHeight=Visuals<SmoothText>((DependencyObject)((Grid)widthBox.Parent).Parent).First(t=>t.Text.StartsWith("× "));
+  Check(widthBox.FontFamily.Equals(fixedHeight.FontFamily)&&widthBox.FontSize==fixedHeight.FontSize&&widthBox.FontWeight==fixedHeight.FontWeight,"Stretch width and height should use the same typography");
+  var vibranceValue=Visuals<SmoothText>((DependencyObject)vibrance.Parent).First(t=>t.Text=="149%");
+  Check(vibranceValue.FontFamily.Equals(widthBox.FontFamily)&&vibranceValue.FontSize==widthBox.FontSize&&vibranceValue.FontWeight==widthBox.FontWeight,"Vibrance and Stretch numbers should use the same typography");
+  var gameScroll=(ScrollViewer)Field(shell,"contentScroll");
+  var floating=(FrameworkElement)Field(shell,"floatingGameBack");
+  double maxScrollHeight=gameScroll.MaxHeight;
+  gameScroll.MaxHeight=350;shell.UpdateLayout();
+  gameScroll.ScrollToEnd();shell.UpdateLayout();
+  Check(gameScroll.VerticalOffset>100&&floating.IsVisible,"A scrolled profile needs the floating back arrow");
+  gameScroll.ScrollToTop();shell.UpdateLayout();
+  Check(!floating.IsVisible,"The normal Back to games button replaces the arrow at the top");
+  gameScroll.MaxHeight=maxScrollHeight;shell.UpdateLayout();
+  var priorLook=new GameProfile{Name="Prior look",Look=new Look{Saturation=114}};
+  prefs.Profiles.Add(priorLook);
+  Call(shell,"LoadLook",priorLook.Look,priorLook.Name);
+  Call(shell,"ApplyDetectedGameProfile",game);shell.UpdateLayout();
+  Check(shell.PanelVibrance==149,"Starting a game did not apply its vibrance");
+  var priorDesign=prefs.Crosshair.Name;
+  prefs.Crosshair.Name="Temporary in-game edit";
+  Visuals<Slider>(page).First(x=>automation(x)=="Vibrance for Test game").Value=130;
+  Check(game.Look.Saturation==130&&shell.PanelVibrance==130,"Editing the running game's vibrance did not apply it");
+  Call(shell,"ApplyDetectedGameProfile",new object[]{null});
+  Check(shell.PanelVibrance==114&&shell.PanelProfile==priorLook.Name,"Exiting the game did not restore the previous look");
+  Check(prefs.Crosshair.Name==priorDesign,"Exiting did not restore the previous crosshair");
+  prefs.Profiles.Remove(priorLook);
+  Call(shell,"LoadLook",prefs.Desktop,"Desktop");shell.UpdateLayout();
+  var visibility=Visuals<ComboBox>(page).First(x=>automation(x)=="Crosshair for Test game");
+  var design=Visuals<ComboBox>(page).First(x=>automation(x)=="Crosshair design for Test game");
+  design.SelectedIndex=1;
+  Check(game.UseCrosshair&&game.CrosshairOn&&game.Crosshair.Name==CrosshairGallery.Looks[0].Name&&!ReferenceEquals(game.Crosshair,CrosshairGallery.Looks[0]),"Choosing a preset should show a private copy for this game");
+  visibility.SelectedIndex=1;Check(game.UseCrosshair&&game.CrosshairOn&&game.Crosshair!=null,"Show crosshair");
+  visibility.SelectedIndex=2;Check(game.UseCrosshair&&!game.CrosshairOn,"Hide crosshair");
+  visibility.SelectedIndex=0;Check(!game.UseCrosshair,"Inherit crosshair");
+  var session=Visuals<ComboBox>(page).First(x=>automation(x)=="Game session for Test game");
+  session.SelectedIndex=2;
+  var volumeToggle=Visuals<CheckBox>(page).First(x=>Equals(x.Content,"Music volume"));
+  volumeToggle.IsChecked=true;volumeToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  var volume=Visuals<Slider>(page).First(x=>automation(x)=="Music volume");
+  volume.Value=33;
+  Check(game.BoostMode=="Custom"&&game.UseMusicVolume&&game.MusicVolume==33&&Visuals<ComboBox>(page).Any(x=>automation(x)=="Refresh rate for Test game"),"Smart settings did not reach the profile");
+  named("Game settings for Test game").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  var code=Visuals<TextBox>(page).First(x=>automation(x)=="Profile code");
+  code.Text=ProfileCode.Encode(game);
+  named("Preview").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Check(prefs.Profiles.Count==1,"Preview must not change profiles");
+  named("Save profile").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Check(prefs.Profiles.Count==2&&prefs.Profiles[1].Name=="Test game (2)"&&string.IsNullOrEmpty(prefs.Profiles[1].Executable),"Import must create an unlinked copy");
+  named("Remove Test game (2)").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  code.Text=ProfileCode.Encode(new GameProfile{Name="Imported",Launch="foreign",Executable="foreign",MusicVolume=15,UseMusicVolume=true,Look=new Look{Saturation=130}});
+  named("Preview").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Visuals<ComboBox>(page).First(x=>automation(x)=="Save imported profile to").SelectedIndex=1;
+  named("Replace settings").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Check(prefs.Profiles.Count==1&&prefs.Profiles[0].Name==game.Name&&prefs.Profiles[0].Executable==game.Executable&&prefs.Profiles[0].Launch==game.Launch&&prefs.Profiles[0].MusicVolume==15,"Replacing settings must keep the local game binding");
+  game=prefs.Profiles[0];
+  var panel=new QuickPanel(shell){WindowStartupLocation=WindowStartupLocation.Manual,Left=-20000,Top=-20000,ShowActivated=false};
+  try
+  {
+   panel.Show();Call(panel,"Sync");panel.UpdateLayout();
+   Check(Visuals<Grid>(panel).Any(g=>automation(g)=="Move Quick Panel"&&g.Cursor==Cursors.SizeAll&&g.ActualHeight>=24),"Missing panel drag surface");
+   var leftScreen=new System.Drawing.Rectangle(-1920,0,1920,1040);
+   Check(QuickPanel.FitPanel(leftScreen,-800,200,420,600)==new System.Drawing.Point(-800,200),"Panel should remember negative coordinates");
+   Check(QuickPanel.FitPanel(leftScreen,-300,900,420,600)==new System.Drawing.Point(-420,440),"Panel must fit after expansion");
+   var closePanel=Visuals<Button>(panel).Single(b=>automation(b)=="Close");
+   Check(closePanel.ToolTip==null&&closePanel.Style==shell.Resources["ChromeAction"],"Quick close should match main chrome without a tooltip");
+   var summary=(Button)Field(panel,"stretchSummary");
+   var arrowScale=(ScaleTransform)((FrameworkElement)Field(panel,"stretchArrow")).RenderTransform;
+   Check(arrowScale.ScaleY==1,"Closed stretch arrow should face down");
+   summary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));panel.UpdateLayout();
+   Check(arrowScale.ScaleY==-1&&!arrowScale.HasAnimatedProperties,"Stretch arrow should immediately face up");
+   var pickerButton=(Button)Field(panel,"stretch");
+   var pickerArrow=(ScaleTransform)((FrameworkElement)((DockPanel)pickerButton.Content).Children[0]).RenderTransform;
+   for(int click=0;click<4;click++){
+    pickerButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+    int expected=click%2==0?-1:1;
+    await Until(()=>pickerArrow.ScaleY==expected,1000);
+    Check(pickerArrow.ScaleY==expected,"Window resolution must toggle on successive clicks");
+   }
+   var windows=(ComboBox)Field(panel,"windows");
+   Check(windows.IsVisible&&windows.SelectedItem is StretchTarget&&windows.ItemTemplate!=null,"Stretch must offer a target before it starts");
+   Check(((SolidColorBrush)windows.FindResource("AdaptiveTooltipBrush")).Color==Color.FromRgb(28,28,32),"Panel menu must stay charcoal");
+   summary.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+   Check(arrowScale.ScaleY==1&&!arrowScale.HasAnimatedProperties,"Stretch arrow should immediately face down");
+   var playing=new MediaTrack{Position=50,Duration=100,Title="First song",Artist="First artist",Source="Fixture",Playing=true,Artwork=Gif};
+   Call(panel,"ShowMusic",playing);panel.UpdateLayout();
+   var fill=(ScaleTransform)Field(panel,"progress");
+   Check(fill.ScaleX==.5,"Music background should track elapsed time");
+   Check(Field(panel,"stretch") is Button,"Stretch should open the resolution picker");
+   shell.PanelAdjustStretch(4.0/3);
+   ((Action)Field(panel,"UpdateResolution"))();
+   Check(((SmoothText)Field(panel,"stretchValue")).Text==shell.StretchResolution(4.0/3)&&shell.StretchResolution(4.0/3).Contains("×"),"Quick stretch should show the equivalent resolution");
+   var musicVolume=(SeekBar)Field(panel,"musicLevel");
+   musicVolume.Visibility=Visibility.Visible;panel.UpdateLayout();
+   Check(musicVolume.AlwaysShowHandle&&((Button)Field(panel,"speaker")).IsVisible,"Music needs a speaker and persistent handle");
+   Check(!Visuals<SmoothText>(musicVolume.Parent).Any(t=>t.Text=="Music volume"||t.Text.EndsWith("%")),"Volume bar should be text-free");
+   musicVolume.Press(0);musicVolume.Release(musicVolume.ActualWidth);
+   Check(musicVolume.Fraction==1,"Quick volume should reach the end of the bar");
+   var transport=(Button)Field(panel,"playPause");
+   Check(automation(transport)=="Pause"&&((Viewbox)transport.Content).Width>=36&&((Image)Field(panel,"cover")).Source!=null,"Playing track needs a large Pause button and artwork");
+   transport.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+   Check(automation(transport)=="Play","Clicking Pause must update immediately");
+   Call(panel,"ShowMusic",playing);
+   Check(automation(transport)=="Play","A stale media event undid the click");
+   Call(panel,"ShowMusic",new MediaTrack{Title="Second song",Artist="Other artist",Source="Fixture",Playing=true});
+   Check(fill.ScaleX==0,"A different song must clear the prior timeline");
+   Check(automation(transport)=="Pause"&&((SmoothText)Field(panel,"songTitle")).Text=="Second song"&&((Image)Field(panel,"cover")).Source==null,"Changing songs must clear old artwork and update the transport");
+   Call(panel,"ShowMusic",new MediaTrack{Title="Second song",Artist="Other artist",Source="Fixture",Playing=false,Artwork=Gif});
+   Check(automation(transport)=="Play"&&((Image)Field(panel,"cover")).Source!=null,"Late artwork or an external pause was missed");
+   var picker=(ComboBox)Field(panel,"profiles");
+   Check(picker.ToolTip==null&&!Visuals<SmoothText>(panel).Any(t=>t.Text=="Quick panel"),"Unexpected profile tooltip or duplicate heading");
+   Check(picker.FocusVisualStyle==shell.Resources["LucentFocus"]&&Application.Current.Resources[SystemParameters.FocusVisualStyleKey]==picker.FocusVisualStyle,"Default dotted focus visual still in use");
+   picker.SelectedIndex=1;Check(shell.PanelProfile=="Test game"&&shell.PanelVibrance==130,"Quick profile selection");
+   picker.SelectedIndex=0;
+   prefs.PanelProfiles=false;Call(panel,"Sync");
+   Check(picker.Visibility==Visibility.Collapsed&&shell.PanelProfile=="Desktop","Quick panel visibility and desktop selection");
+  }
+  finally{prefs.PanelProfiles=true;panel.Close();}
+  shell.UpdateLayout();
+  // The current look is still marked in use.
+  Call(shell,"LoadLook",game.Look,game.Name);shell.UpdateLayout();
+  checkTitleCenter();
   var badgeText=Visuals<SmoothText>(page).First(t=>t.Text=="In use");var badge=(Border)VisualTreeHelper.GetParent(badgeText);var badgeRow=(FrameworkElement)VisualTreeHelper.GetParent(badge);
   var badgeMid=badge.TransformToAncestor(badgeRow).Transform(new Point(0,badge.ActualHeight/2)).Y;var textMid=badgeText.TransformToAncestor(badgeRow).Transform(new Point(0,badgeText.ActualHeight/2)).Y;
   Check(Math.Abs(badgeMid-badgeRow.ActualHeight/2)<1.5&&Math.Abs(textMid-badgeMid)<1.5,"The In use badge is not centered: badge "+badgeMid+" text "+textMid+" row "+badgeRow.ActualHeight);
-  Check((string)Field(shell,"activeProfile")=="Test game"&&Visuals<SmoothText>(page).Count(t=>t.Text=="In use")==1&&Visuals<Button>(page).Count(b=>Equals(b.Content,"Use"))==1,"Using a look did not mark it in use");
-  // Updating stores the colors that are set now.
-  ((Look)Field(shell,"current")).Saturation=180;named("Update look").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-  Check(Math.Abs(game.Look.Saturation-180)<.001,"Update look did not keep the current colors: "+game.Look.Saturation);
+  Check((string)Field(shell,"activeProfile")=="Test game"&&Visuals<SmoothText>(page).Count(t=>t.Text=="In use")==1,"The current look did not mark its game in use");
   // Removing the look in use falls back to the desktop.
   named("Remove Test game").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
   Check(prefs.Profiles.Count==0&&(string)Field(shell,"activeProfile")=="Desktop"&&!words().Contains("Test game"),"Removing a profile");
   // The game library: a tile per game found, a click gives it its own look once, and the program is picked sensibly from its folder.
   var shown=new System.Collections.Generic.List<LibraryGame>{new LibraryGame{Name="Library Game",Executable=@"C:\Games\Library Game\game.exe",Store="Steam",Launch="steam://rungameid/12345"},new LibraryGame{Name="Another Game",Executable=@"C:\Games\Another\another.exe",Store="Epic Games"}};
+  Call(shell,"BackToGames");
   Call(shell,"SetLibrary",shown);shell.UpdateLayout();
-  Check(words().Contains("Your games")&&words().Contains("Library Game")&&words().Contains("Another Game")&&words().Contains("Steam")&&words().Contains("Epic Games"),"The game library does not list the games found");
+  Check(words().Contains("Library Game")&&words().Contains("Another Game")&&words().Contains("Search games"),"The game library does not list the games found");
   // A tile only plays the game; a profile is added from the slot under Your profiles (here the same call the slot's list makes).
   Call(shell,"AddLibraryGame",shown.First(g=>g.Name=="Library Game"));shell.UpdateLayout();
   Check(prefs.Profiles.Count==1&&prefs.Profiles[0].Name=="Library Game"&&prefs.Profiles[0].Executable==@"C:\Games\Library Game\game.exe","Picking a library game did not give it a profile");
+  Check(prefs.Profiles[0].InheritVibrance,"Opening game settings must not freeze the current vibrance");
   Check(prefs.Profiles[0].Launch=="steam://rungameid/12345","The profile did not keep how the store starts the game");
-  var libraryTile=Visuals<Border>((DependencyObject)Field(shell,"content")).First(b=>Equals(b.Tag,"Library Game")&&b.Child is StackPanel);
+  var libraryTile=Visuals<Border>((DependencyObject)Field(shell,"content")).First(b=>Equals(b.Tag,"Library Game")&&b.Child is Grid);
   Check(!Visuals<Button>(libraryTile).Any(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Library Game")&&named("Play Library Game").ToolTip==null,"The tile itself should not be a button, and Play should have no tooltip");
-  Check(words().Any(w=>w.StartsWith("A profile saves your colors")&&w.Contains("Night Vision")&&w.Contains("resolution and crosshair"))&&words().Any(w=>w.Contains("Save current settings")),"The page does not say in one line what a profile saves, or has no way to save one");
-  // Play starts the game the way its launcher would, from the tile and from the game's row, and never from anything but a store address or the program file.
+  Check(Visuals<Button>(page).Any(b=>Equals(b.Content,"Game settings")),"The library must keep profile management available");
+  var playControls=Visuals<Button>(page).Where(b=>automation(b)=="Play Library Game").ToArray();
+  Check(playControls.Length==1&&Equals(playControls[0].Content,"Play"),"Only the library tile should have a Play button");
+  var prior=shell.IsGameRunning;
+  try{
+   shell.IsGameRunning=path=>true;await shell.RefreshPlayStates();
+   Check(playControls.All(b=>Equals(b.Content,"Running")&&b.BorderThickness.Left==1),"Running buttons should show the muted pill");
+   shell.IsGameRunning=path=>false;await shell.RefreshPlayStates();
+   Check(playControls.All(b=>Equals(b.Content,"Play")),"Returning to Play restored the triangle");
+  }finally{shell.IsGameRunning=prior;}
+  // The library tile uses the game launcher address or program file.
   named("Play Library Game").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check((string)Field(shell,"lastLaunch")=="steam://rungameid/12345","Play on the tile did not start the game through Steam: "+Field(shell,"lastLaunch"));
-  typeof(Shell).GetField("lastLaunch",BindingFlags.Instance|BindingFlags.NonPublic|BindingFlags.Public).SetValue(shell,null);
-  Visuals<Button>(page).Last(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Play Library Game").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check((string)Field(shell,"lastLaunch")=="steam://rungameid/12345","Play on the game's row did not start it");
   named("Play Another Game").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check((string)Field(shell,"lastLaunch")==@"C:\Games\Another\another.exe","A game without a store address should start from its program file");
   Check(GameLibrary.IsStoreAddress("steam://rungameid/730")&&GameLibrary.IsStoreAddress("com.epicgames.launcher://apps/ns%3Aitem%3AApp?action=launch&silent=true")&&!GameLibrary.IsStoreAddress("steam://rungameid/730&calc")&&!GameLibrary.IsStoreAddress("https://example.com")&&!GameLibrary.IsStoreAddress("file:///C:/Windows/System32/calc.exe")&&!GameLibrary.IsStoreAddress("cmd /c calc")&&!GameLibrary.IsStoreAddress("")&&!GameLibrary.IsStoreAddress(null),"Only store launch addresses may be opened");
   Check(GameLibrary.Start(null,@"C:\definitely\missing\game.exe")!=null&&GameLibrary.Start("steam://bad",@"C:\Windows\notanexe.txt")!=null,"A game that cannot be found must say so, not start anything");
@@ -451,31 +762,36 @@ class ModernUiTests
   Check(GameLibrary.BestExecutable(Path.Combine(libFolder,"missing"))==null,"A missing folder should give nothing");
   Directory.Delete(libFolder,true);
   Call(shell,"SetLibrary",new System.Collections.Generic.List<LibraryGame>());
-  prefs.Profiles.Clear();prefs.Profiles.AddRange(kept);prefs.AutoProfiles=keptAuto;Call(shell,"RefreshProfiles");Call(shell,"ShowPage","Video");
+  prefs.Profiles.Clear();prefs.Profiles.AddRange(kept);Call(shell,"RefreshProfiles");Call(shell,"ShowPage","Video");
  }
- static async Task CheckShellPolish(Shell shell)
+ static async Task CheckTrayMenu(Shell shell)
  {
-  var prefs=(Preferences)Field(shell,"preferences");
   // ---- The right-click menu from the tray: rows in order, a rounded card, arrow keys, Esc and a click that runs the row.
   var entries=(System.Collections.Generic.List<TrayEntry>)Call(shell,"TrayEntries");
   var titles=entries.Where(e=>!e.Separator).Select(e=>e.Title).ToArray();
-  Check(string.Join("|",titles)=="Open Lucent|Color|Display|Crosshair|Profiles|Vision|Boost|Settings|Switch resolution|Close Lucent"&&entries.Last().Danger,"The tray menu rows are wrong: "+string.Join("|",titles));
-  string ran=null;var popup=new TrayPopup("1920 \u00D7 1080 \u00B7 300 Hz",new[]{TrayEntry.Line("Home","One",()=>ran="one"),TrayEntry.Divider(),TrayEntry.Line("Video","Two",()=>ran="two"),TrayEntry.Line("Power","Three",()=>ran="three",null,true)}){Left=-20000,Top=-20000,ShowActivated=false};
+  Check(string.Join("|",titles)=="Open Lucent|Quick Panel|Games|Color|Display|Crosshair|Vision|Boost|Settings|Switch resolution|Close Lucent"&&entries.Last().Danger,"The tray menu rows are wrong: "+string.Join("|",titles));
+  string ran=null;var popup=new TrayPopup(new[]{TrayEntry.Line("One",()=>ran="one"),TrayEntry.Divider(),TrayEntry.Line("Two",()=>ran="two"),TrayEntry.Line("Three",()=>ran="three",null,true)}){Left=-20000,Top=-20000,ShowActivated=false};
   popup.Show();await Until(()=>popup.Opacity>.99);
-  Check(popup.AllowsTransparency&&popup.Card.CornerRadius.TopLeft>=16&&popup.Card.CornerRadius.BottomRight>=16&&!popup.ShowInTaskbar&&popup.Topmost,"The tray menu should be a transparent window with a rounded card");
+  Check(((SolidColorBrush)popup.Card.Background).Color.A==217&&popup.Card.Opacity==1,"Tray background is translucent without dimming the text");
+  Check(popup.AllowsTransparency&&popup.Card.CornerRadius.TopLeft==9&&popup.Card.ActualWidth<=220&&popup.Card.ActualHeight<=110&&!popup.ShowInTaskbar&&popup.Topmost,"The tray menu should be a compact rounded list without a header");
   popup.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(popup),Environment.TickCount,Key.Down){RoutedEvent=Keyboard.PreviewKeyDownEvent});Check(popup.Hot==0,"Down should light the first row");
   popup.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(popup),Environment.TickCount,Key.Up){RoutedEvent=Keyboard.PreviewKeyDownEvent});Check(popup.Hot==2,"Up from the first row should wrap to the last");
   popup.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(popup),Environment.TickCount,Key.Enter){RoutedEvent=Keyboard.PreviewKeyDownEvent});
   await Until(()=>ran!=null&&!popup.IsVisible);Check(ran=="three"&&popup.Chosen,"Enter should run the lit row and close the menu: "+ran);
-  ran=null;var second=new TrayPopup("x",new[]{TrayEntry.Line("Home","One",()=>ran="one"),TrayEntry.Line("Video","Two",()=>ran="two")}){Left=-20000,Top=-20000,ShowActivated=false};second.Show();await Until(()=>second.Opacity>.99);
+  ran=null;var second=new TrayPopup(new[]{TrayEntry.Line("One",()=>ran="one"),TrayEntry.Line("Two",()=>ran="two")}){Left=-20000,Top=-20000,ShowActivated=false};second.Show();await Until(()=>second.Opacity>.99);
   second.Choose(1);await Until(()=>ran!=null&&!second.IsVisible);Check(ran=="two","Clicking a row did not run it");
-  var third=new TrayPopup("x",new[]{TrayEntry.Line("Home","One",()=>ran="never")}){Left=-20000,Top=-20000,ShowActivated=false};third.Show();await Until(()=>third.Opacity>.99);ran=null;
+  var third=new TrayPopup(new[]{TrayEntry.Line("One",()=>ran="never")}){Left=-20000,Top=-20000,ShowActivated=false};third.Show();await Until(()=>third.Opacity>.99);ran=null;
   third.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice,PresentationSource.FromVisual(third),Environment.TickCount,Key.Escape){RoutedEvent=Keyboard.PreviewKeyDownEvent});await Until(()=>!third.IsVisible);Check(ran==null,"Esc should close the menu without running anything");
   // Where it opens: above a tray at the bottom, never off the screen.
   var work=new System.Drawing.Rectangle(0,0,1920,1040);var size=new System.Drawing.Size(300,560);
   var atTray=TrayPopup.Place(new System.Drawing.Point(1850,1060),size,work);Check(atTray.X+300<=1920&&atTray.Y+560<=1040&&atTray.Y>=0&&atTray.X>=0,"The menu must stay on the screen at the tray: "+atTray);
   var topLeft=TrayPopup.Place(new System.Drawing.Point(2,2),size,work);Check(topLeft.X>=0&&topLeft.Y>=0,"The menu must stay on the screen at a corner: "+topLeft);
   var tall=TrayPopup.Place(new System.Drawing.Point(900,1060),new System.Drawing.Size(300,2000),work);Check(tall.Y>=0,"A menu taller than the screen should still start on it");
+ }
+ static async Task CheckShellPolish(Shell shell)
+ {
+  var prefs=(Preferences)Field(shell,"preferences");
+  await CheckTrayMenu(shell);
   // ---- Closing goes to the tray, on by default; minimizing is just minimizing.
   Check(Shell.ShouldHideOnClose(false,false,true,true)&&!Shell.ShouldHideOnClose(true,false,true,true)&&!Shell.ShouldHideOnClose(false,true,true,true)&&!Shell.ShouldHideOnClose(false,false,false,true)&&!Shell.ShouldHideOnClose(false,false,true,false),"Close should hide to the tray only when wanted, with a tray icon, and not when really exiting");
   Check(prefs.CloseToTray,"Close to tray should be on by default");
@@ -573,7 +889,7 @@ class ModernUiTests
   var keptFetcher=DiscordGameIcons.Fetcher;DiscordGameIcons.Reset();DiscordGameIcons.Fetcher=()=>robloxList;
   shell.DiscordGameProbe=()=>null;shell.DiscordNameProbe=()=>new[]{"explorer"};
   Check(!Visuals<CheckBox>(discordTree).Any(c=>System.Windows.Automation.AutomationProperties.GetName(c)=="Show Idle"),"Show Idle should be gone (Lucent shows only with a game or a song)");
-  
+
   shell.DiscordFactory=()=>fakeDiscord;prefs.DiscordOn=true;Call(shell,"ApplyDiscord");
   await Until(()=>!(bool)Field(shell,"readingDiscord"));
   Check(shell.DiscordClient==fakeDiscord,"Switching Discord on should start the client");
@@ -587,9 +903,9 @@ class ModernUiTests
   shell.DiscordNameProbe=()=>new[]{"explorer"};await (Task)Call(shell,"PushDiscord");Check(shell.DiscordShowing=="","The status should go away when the known game is gone: "+shell.DiscordShowing);
   // No Idle: with no game and no song, nothing is shown.
   shell.SendDiscord(null,new PresenceOptions());Check(shell.DiscordShowing=="","With no game and no song nothing should be shown: "+shell.DiscordShowing);
-  
-  
-  
+
+
+
   shell.SendDiscordSong("Nvr again","Yeat","https://e-cdns-images.dzcdn.net/images/cover/x/500x500.jpg",30,166,new PresenceOptions{Songs=true});Check(shell.DiscordShowing=="Listening to Nvr again","A playing song should show as listening: "+shell.DiscordShowing);
   shell.SendDiscordSong("Nvr again","Yeat","https://e-cdns-images.dzcdn.net/images/cover/x/500x500.jpg",31,166,new PresenceOptions{Songs=true});Check(shell.DiscordShowing=="Listening to Nvr again","The song going on should keep showing");
   shell.SendDiscord(new GameProfile{Name="Rust",Executable=@"C:\Games\Rust\RustClient.exe"},new PresenceOptions{Songs=true});Check(shell.DiscordShowing=="Playing Rust with Lucent","A game should come before the song");
@@ -661,28 +977,32 @@ class ModernUiTests
   shell.SetMediaAvailable(true);Call(shell,"SetPlayerBarOpen",true);await Until(()=>((UIElement)Field(shell,"playerBar")).Opacity>.99&&Math.Abs(((TranslateTransform)((UIElement)Field(shell,"playerBar")).RenderTransform).Y)<.01);shell.UpdateLayout();
   var rail=(FrameworkElement)Field(shell,"tabStrip");var bar=(FrameworkElement)Field(shell,"playerBar");
   double railBottom=rail.TransformToAncestor(shell).TransformBounds(new Rect(0,0,rail.ActualWidth,rail.ActualHeight)).Bottom,barBottom=bar.TransformToAncestor(shell).TransformBounds(new Rect(0,0,bar.ActualWidth,bar.ActualHeight)).Bottom;
-  // (compact mode, the default, keeps a smaller margin under the page)
-  Check(barBottom<=shell.ActualHeight-(((Preferences)Field(shell,"preferences")).Compact?8:10)&&barBottom>=shell.ActualHeight-24,"The player bar does not sit just above the window edge: bottom "+barBottom+" of "+shell.ActualHeight);
+
+  Check(barBottom<=shell.ActualHeight-10&&barBottom>=shell.ActualHeight-24,"The player bar does not sit just above the window edge: bottom "+barBottom+" of "+shell.ActualHeight);
   Call(shell,"SetPlayerBarOpen",false);await Until(()=>((UIElement)Field(shell,"playerBar")).Visibility!=Visibility.Visible||((UIElement)Field(shell,"playerBar")).Opacity<.02);
-  // ---- Sharpening belongs to zoom: Color pop and Smart shadows draw at 1x and sharpen nothing; zoom itself sharpens.
-  var look=(Look)Field(shell,"current");var keptLook=look.Copy();bool keptRisk=prefs.RiskAccepted;prefs.RiskAccepted=true;
-  look.ZoomSharpness=70;look.ZoomSharp="Manual";look.PopColor="Red";look.PopStrength=80;Field(shell,"zoomed");typeof(Shell).GetField("zoomed",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(shell,false);
-  var idle=(ZoomRequest)Call(shell,"BuildZoomRequest",Call(shell,"EffectiveLook"));Check(idle.Sharpness==0&&idle.Zoom==1&&idle.PopHue==0&&idle.Wanted,"Color pop alone must not sharpen: "+idle.Sharpness);
+  // Only zoom should sharpen.
+  var look=(Look)Field(shell,"current");var keptLook=look.Copy();
+  look.ZoomSharpness=70;look.ZoomSharp="Manual";Field(shell,"zoomed");typeof(Shell).GetField("zoomed",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(shell,false);
+  var idle=(ZoomRequest)Call(shell,"BuildZoomRequest",Call(shell,"EffectiveLook"));Check(idle.Sharpness==0&&idle.Zoom==1&&!idle.Wanted,"Idle must not sharpen: "+idle.Sharpness);
   var applyField=typeof(Shell).GetField("applyLook",BindingFlags.Instance|BindingFlags.NonPublic);bool keptApply=(bool)applyField.GetValue(shell);applyField.SetValue(shell,true);
   look.DarkEnabled=true;look.DarkSmart=true;look.DarkStrength=50;idle=(ZoomRequest)Call(shell,"BuildZoomRequest",Call(shell,"EffectiveLook"));Check(idle.Sharpness==0&&idle.Lift>0,"Smart shadows must not sharpen");
-  typeof(Shell).GetField("zoomed",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(shell,true);var zoomedRequest=(ZoomRequest)Call(shell,"BuildZoomRequest",Call(shell,"EffectiveLook"));Check(Math.Abs(zoomedRequest.Sharpness-.7)<.001&&zoomedRequest.Zoom>1,"Zoom should sharpen by its own setting: "+zoomedRequest.Sharpness);
+  typeof(Shell).GetField("zoomed",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(shell,true);var zoomedRequest=(ZoomRequest)Call(shell,"BuildZoomRequest",Call(shell,"EffectiveLook"));Check(zoomedRequest.Adaptive&&zoomedRequest.Sharpness>0&&zoomedRequest.Zoom>1,"Legacy Manual should use adaptive sharpening: "+zoomedRequest.Sharpness);
   look.ZoomSharp="Adaptive";var adaptiveRequest=(ZoomRequest)Call(shell,"BuildZoomRequest",Call(shell,"EffectiveLook"));Check(adaptiveRequest.Adaptive&&adaptiveRequest.Sharpness>0&&!adaptiveRequest.Follow,"Adaptive sharpening should be requested from the shader");
-  look.ZoomSharp="Off";var offRequest=(ZoomRequest)Call(shell,"BuildZoomRequest",Call(shell,"EffectiveLook"));Check(offRequest.Sharpness==0&&!offRequest.Adaptive,"Sharpening off should not sharpen");look.ZoomSharp="Manual";
-  typeof(Shell).GetField("zoomed",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(shell,false);applyField.SetValue(shell,keptApply);Call(shell,"LoadLook",keptLook,"Desktop");prefs.RiskAccepted=keptRisk;
+  typeof(Shell).GetField("zoomed",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(shell,false);applyField.SetValue(shell,keptApply);Call(shell,"LoadLook",keptLook,"Desktop");
   // ---- Crosshair: the preview on the left, the controls that shape it beside it, the share codes underneath.
   double crosshairWidth=shell.Width,crosshairHeight=shell.Height;shell.Width=Math.Max(crosshairWidth,1280);shell.Height=Math.Max(crosshairHeight,820);
   Call(shell,"ShowPage","Crosshair");shell.UpdateLayout();var crosshairTree=(DependencyObject)Field(shell,"content");
-  Func<string,Rect> folderBox=title=>{var folder=Visuals<Border>(crosshairTree).First(b=>Equals(b.Tag,title));return folder.TransformToAncestor((Visual)crosshairTree).TransformBounds(new Rect(0,0,folder.ActualWidth,folder.ActualHeight));};
-  // The two columns are chosen from the width the page is given, which settles a moment after it opens.
-  await Until(()=>{shell.UpdateLayout();return folderBox("Shape").Left>200;});
-  var previewBox=((FrameworkElement)Field(shell,"crosshairPreview")).TransformToAncestor((Visual)crosshairTree).TransformBounds(new Rect(0,0,10,10));
-  var shapeBox=folderBox("Shape");var appearanceBox=folderBox("Appearance");var codesBox=folderBox("Crosshair codes");
-  Check(previewBox.Left<shapeBox.Left-100&&shapeBox.Left==appearanceBox.Left&&Math.Abs(shapeBox.Top-previewBox.Top)<260&&codesBox.Top>shapeBox.Top&&codesBox.Top>=appearanceBox.Bottom-1,"The crosshair page layout is wrong: preview "+previewBox+", shape "+shapeBox+", codes "+codesBox+" (window "+shell.ActualWidth+"x"+shell.ActualHeight+", page "+((FrameworkElement)crosshairTree).ActualWidth+")");
+  Func<string,Button> tool=title=>Visuals<Button>(crosshairTree).First(b=>Equals(b.Content,title));
+  await Until(()=>{shell.UpdateLayout();return tool("Shape").TranslatePoint(new Point(),(UIElement)crosshairTree).X>200;});
+  var livePreview=(FrameworkElement)Field(shell,"crosshairPreview");
+  double previewX=livePreview.TranslatePoint(new Point(),(UIElement)crosshairTree).X;
+  foreach(string label in new[]{"Appearance","Saved","Codes","Shape"})
+  {
+   var choice=tool(label);
+   choice.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+   shell.UpdateLayout();
+   Check(choice.TranslatePoint(new Point(),(UIElement)crosshairTree).X>previewX&&livePreview.IsVisible,"Preview must stay beside "+label);
+  }
   shell.Width=crosshairWidth;shell.Height=crosshairHeight;shell.UpdateLayout();
   Call(shell,"ShowPage","Video");
  }
@@ -727,6 +1047,35 @@ class ModernUiTests
   prefs.AnimatedBackground=false;Call(shell,"UpdateFlowBackdrop");Check(host.Visibility==Visibility.Collapsed&&!backdrop.Running,"Turning the setting off should remove the moving background");
   prefs.AnimatedBackground=true;
   paletteField.SetValue(shell,keptBitmap);trackField.SetValue(shell,keptTrack);prefs.AdaptiveTheme=keptAdaptive;Call(shell,"UpdateAmbientColor");
+ }
+ static void CheckHeat(Shell shell)
+ {
+  using(var map=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(null,2048))
+  using(var v=map.CreateViewAccessor())
+  {
+   v.Write(0,0x48576953);v.Write(12,1000L);
+   v.Write(20,48);v.Write(24,264);v.Write(28,1);
+   v.Write(32,312);v.Write(36,316);v.Write(40,1);
+   Action<long,string> label=(at,text)=>{var b=System.Text.Encoding.ASCII.GetBytes(text+"\0");v.WriteArray(at,b,0,b.Length);};
+   label(56,"CPU [#0]: AMD Ryzen");v.Write(312,1);label(324,"CPU (Tctl/Tdie)");label(580,"C");v.Write(596,61.25);
+   Check(SystemStats.PackageHeat(v,1001)==61.25,"AMD package sensor");
+   Check(SystemStats.PackageHeat(v,1030)<0,"Stale reading rejected");
+   label(56,"GPU [#0]");Check(SystemStats.PackageHeat(v,1001)<0,"GPU reading rejected");
+   label(56,"CPU [#0]");label(324,"CPU Package");label(580,"F");v.Write(596,131.0);
+   Check(SystemStats.PackageHeat(v,1001)==55,"Fahrenheit source");
+   v.Write(40,999999);Check(SystemStats.PackageHeat(v,1001)<0,"Invalid sensor table rejected");
+  }
+  var prefs=(Preferences)Field(shell,"preferences");prefs.PcRings="CPU,CPU temp";prefs.Fahrenheit=false;
+  Call(shell,"ShowPage","Home");shell.UpdateLayout();
+  Call(shell,"ShowSystemStats",new SystemSnapshot{CpuTemp=-1});
+  var help=(Button)Field(shell,"cpuHelp");
+  Check(help.Visibility==Visibility.Visible,"Setup available");
+  help.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  Check(((FrameworkElement)Field(shell,"pcNote")).Visibility==Visibility.Visible,"Setup expanded");
+  Call(shell,"ShowSystemStats",new SystemSnapshot{CpuTemp=55});
+  var rings=(System.Collections.IDictionary)Field(shell,"pcRings");
+  Check(help.Visibility==Visibility.Collapsed&&((StatRing)rings["CPU temp"]).Reading=="55\u00B0C","Live ring replaces setup");
+  Console.WriteLine("Current shared CPU reading: "+SystemStats.SharedHeat());
  }
  static void CheckPcAndStats(Shell shell)
  {
@@ -804,51 +1153,92 @@ class ModernUiTests
   Check((bool)Field(shell,"settingsOpen")&&(string)Field(shell,"settingsCategory")=="Backgrounds"&&!((System.Collections.IDictionary)Field(shell,"pages")).Contains("Backgrounds"),"Backgrounds should open the Settings tab");
   Call(shell,"ShowPage","Home");
  }
+ static void CheckHeaderGlass()
+ {
+  var root=new Grid();
+  var ambient=new Border{Background=Brushes.Black};
+  var flow=new Border();
+  var frame=new Border{Background=Brushes.Red};
+  var shade=new Border{Background=Brushes.Black,Opacity=.2};
+  var glass=new LiquidGlass(12,topBar:true);
+  foreach(var layer in new UIElement[]{ambient,flow,frame,shade,glass})root.Children.Add(layer);
+  root.Measure(new Size(140,72));root.Arrange(new Rect(0,0,140,72));
+  Func<byte[]> sample=()=>{
+   root.UpdateLayout();
+   var bitmap=new System.Windows.Media.Imaging.RenderTargetBitmap(140,72,96,96,PixelFormats.Pbgra32);
+   bitmap.Render(root);
+   var pixel=new byte[4];bitmap.CopyPixels(new Int32Rect(70,36,1,1),pixel,4,0);return pixel;
+  };
+  glass.SetGlassBackdrop(ambient,flow,frame,shade);
+  var red=sample();frame.Background=Brushes.Blue;var blue=sample();
+  Check(red[2]>140&&red[0]<30&&blue[0]>140&&blue[2]<30,"Header glass must follow changing background frames");
+  var page=new Grid();root.Children.Insert(4,page);
+  glass.SetGlassBackdrop(ambient,flow,frame,shade,page);
+  var barBlue=sample();frame.Background=Brushes.Red;var barRed=sample();
+  Check(barBlue[0]>140&&barRed[2]>140&&barRed[0]<30,"Player glass must track the active GIF behind the page");
+  double playerOpacity=((Grid)Field(glass,"blur")).Opacity;
+  frame.Visibility=shade.Visibility=Visibility.Collapsed;
+  glass.SetGlassBackdrop(ambient,flow,null,null,page);
+  Check(((Grid)Field(glass,"blur")).Opacity==playerOpacity,"Player glass transparency changed with background type");
+  Check(sample()[0]<30,"Header retained the removed background");
+ }
  static void CheckGameVision(Shell shell)
  {
+  CheckHeaderGlass();
   // Game vision: Night Vision with fast or smart shadows and its own shortcut, and zoom with levels, pointer following and sharpness.
-  var prefs=(Preferences)Field(shell,"preferences");var keptRisk=prefs.RiskAccepted;var current=(Look)Field(shell,"current");var keptLook=current.Copy();
+  var prefs=(Preferences)Field(shell,"preferences");var current=(Look)Field(shell,"current");var keptLook=current.Copy();
   Call(shell,"ShowPage","Visual tools");shell.UpdateLayout();var page=(DependencyObject)Field(shell,"content");
+  Visuals<Button>(page).First(b=>Equals(b.Content,"Night Vision & Zoom")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  shell.UpdateLayout();
+  var sample=(VisionSample)Field(shell,"visionSample");
+  Check(sample.IsVisible&&sample.ActualWidth>0,"Vision preview did not open");
+  Call(sample,"MoveSplit",.7);
+  Check(Math.Abs(((RectangleGeometry)Field(sample,"crop")).Rect.X-.7*sample.ActualWidth)<=1,"Vision divider does not follow the split");
   Func<string,CheckBox> toggle=n=>Visuals<CheckBox>(page).First(c=>Equals(c.Content,n));
   Func<string,Button> chipOf=n=>Visuals<Button>(page).First(b=>Equals(b.Tag,n));
   var sliders=(System.Collections.IDictionary)Field(shell,"sliders");
-  Check(sliders.Contains("Sharpness")&&sliders.Contains("Strength")&&sliders.Contains("Black level"),"Game vision is missing a slider");
+  Check(!sliders.Contains("Sharpness")&&sliders.Contains("Strength")&&sliders.Contains("Black level"),"Game vision is missing a slider");
   Check(Visuals<Button>(page).Any(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Night Vision toggle shortcut"),"Night Vision has no shortcut field");
   // Zoom: Hold or Toggle and one bind, no zoom level or around-pointer choice, and a sharpening mode of its own.
   Check(!sliders.Contains("Zoom level")&&!Visuals<Button>(page).Any(b=>Equals(b.Tag,"Around pointer")||Equals(b.Tag,"Screen center")),"The zoom level slider and the around-pointer choice should be gone");
   Check(Visuals<Button>(page).Any(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Zoom bind")&&!Visuals<Button>(page).Any(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Hold zoom binding"),"Zoom should have one bind button");
-  prefs.RiskAccepted=true;
+
   Check(!prefs.HoldMouse5Zoom&&Equals(chipOf("Toggle").Content,"\u2713  Toggle")&&Equals(chipOf("Hold").Content,"Hold"),"Zoom should start in Toggle mode with both choices side by side");
   chipOf("Hold").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(prefs.HoldMouse5Zoom&&Equals(chipOf("Hold").Content,"\u2713  Hold")&&Equals(chipOf("Toggle").Content,"Toggle"),"Choosing Hold did not switch the zoom mode");
   chipOf("Toggle").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(!prefs.HoldMouse5Zoom,"Choosing Toggle did not switch it back");
   // The mouse wheel sets how far it zooms, between 1x and 4x.
-  // Zoom always starts from 1.5x, not from where the wheel left it last time.
-  current.Zoom=3.7;Call(shell,"ToggleZoom");Check(Math.Abs(current.Zoom-1.5)<.0001&&(bool)Field(shell,"zoomed"),"Zoom should start at 1.5x, not at the last level: "+current.Zoom);Call(shell,"ToggleZoom");Check(!(bool)Field(shell,"zoomed"),"Zoom did not turn off");
-  current.Zoom=3.7;Call(shell,"TryZoom");Check(Math.Abs(current.Zoom-1.5)<.0001,"Trying zoom should also start at 1.5x: "+current.Zoom);Call(shell,"EndTryZoom");
+  // Zoom always starts from 1.1x, not from where the wheel left it last time.
+  current.Zoom=3.7;Call(shell,"ToggleZoom");Check(Math.Abs(current.Zoom-1.1)<.0001&&(bool)Field(shell,"zoomed"),"Zoom should start at 1.1x, not at the last level: "+current.Zoom);Call(shell,"ToggleZoom");Check(!(bool)Field(shell,"zoomed"),"Zoom did not turn off");
   current.Zoom=2;Call(shell,"ZoomBy",2.0);Check(Math.Abs(current.Zoom-2*Math.Pow(1.2,2))<.001,"Two wheel notches should zoom in by a fifth each: "+current.Zoom);
   Call(shell,"ZoomBy",-1.0);Check(current.Zoom<3&&current.Zoom>2.3,"A wheel notch back did not zoom out: "+current.Zoom);
-  Call(shell,"ZoomBy",100.0);Check(current.Zoom==4,"The wheel should stop at 4x: "+current.Zoom);Call(shell,"ZoomBy",-100.0);Check(current.Zoom==Look.MinimumZoom&&current.Zoom>1.2,"The wheel should stop before 1x, so zoom is always visibly on: "+current.Zoom);current.Zoom=2;
-  // Sharpening: adaptive by default with no slider, a slider only for manual, none when off.
-  var manualBox=(StackPanel)Field(shell,"zoomManualBox");
-  Check(current.ZoomSharp=="Adaptive"&&Equals(chipOf("Adaptive").Content,"\u2713  Adaptive")&&manualBox.Visibility==Visibility.Collapsed,"Sharpening should start adaptive without a slider");
-  chipOf("Manual").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(current.ZoomSharp=="Manual"&&manualBox.Visibility==Visibility.Visible,"Manual sharpening should show the slider");
-  ((Slider)sliders["Sharpness"]).Value=70;Check(Math.Abs(current.ZoomSharpness-70)<.01,"The sharpness slider did not set the look");
-  chipOf("Off").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(current.ZoomSharp=="Off"&&manualBox.Visibility==Visibility.Collapsed,"Off should hide the slider");
-  chipOf("Adaptive").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(current.ZoomSharp=="Adaptive","Adaptive did not get chosen again");
+  Call(shell,"ZoomBy",100.0);Check(current.Zoom==4,"The wheel should stop at 4x: "+current.Zoom);Call(shell,"ZoomBy",-100.0);Check(current.Zoom==Look.MinimumZoom&&current.Zoom>1.0,"The wheel should stop before 1x, so zoom is always visibly on: "+current.Zoom);current.Zoom=2;
+  Check(!sliders.Contains("Sharpness"),"Manual sharpening is retired");
   // Night Vision has no mode to choose any more: it is always Smart shadows.
   Check(current.DarkSmart,"Night Vision should always use Smart shadows");
-  // Try zoom: it starts from the button, keeps the pointer, and ends by itself or with the end call (Esc does the same).
-  prefs.RiskAccepted=false;Visuals<Button>(page).First(b=>Equals(b.Content,"Try zoom for 5 seconds")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(!(bool)Field(shell,"zoomed"),"Try zoom ran without the rules being reviewed");
-  prefs.RiskAccepted=true;Visuals<Button>(page).First(b=>Equals(b.Content,"Try zoom for 5 seconds")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check((bool)Field(shell,"zoomed")&&(bool)Field(shell,"zoomFromButton"),"Try zoom did not start");
-  Call(shell,"EndTryZoom");Check(!(bool)Field(shell,"zoomed")&&!(bool)Field(shell,"zoomFromButton"),"Try zoom did not end");
-  var titles=Visuals<SmoothText>(page).Select(t=>t.Text).ToArray();Check(titles.Contains("Sharpening")&&!titles.Contains("Start it")&&!titles.Contains("Try it")&&!titles.Contains("2  How much")&&!titles.Contains("3  Where it zooms")&&!Visuals<Button>(page).Any(b=>Equals(b.Content,"Zoom on / off")||Equals(b.Content,"Save as profile")),"The zoom card should have no step titles, only the sharpening label");
-  // Color pop: a color to make stand out, and how hard.
-  foreach(string color in new[]{"Off","Red","Orange","Yellow","Green","Cyan","Blue","Magenta"})Check(Visuals<Button>(page).Any(b=>Equals(b.Tag,color)&&Visuals<Button>(page).Count(c=>Equals(c.Tag,color))>=1),"Color pop has no "+color+" choice");
-  Check(sliders.Contains("Pop strength")&&sliders.Contains("Radar sensitivity"),"Color pop or radar slider missing");
-  prefs.RiskAccepted=false;Visuals<Button>(page).First(b=>Equals(b.Tag,"Blue")&&Equals(b.Parent is WrapPanel&&((WrapPanel)b.Parent).Children.Count==8,true)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(current.PopColor=="Off","Color pop switched on without the rules being reviewed");
-  prefs.RiskAccepted=true;Visuals<Button>(page).First(b=>Equals(b.Tag,"Red")&&Equals(b.Parent is WrapPanel&&((WrapPanel)b.Parent).Children.Count==8,true)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-  Check(current.PopColor=="Red"&&Equals(Visuals<Button>(page).First(b=>Equals(b.Tag,"Red")&&b.Parent is WrapPanel&&((WrapPanel)b.Parent).Children.Count==8).Content,"\u2713  Red"),"Choosing Red did not set Color pop and mark it");
-  ((Slider)sliders["Pop strength"]).Value=80;Check(Math.Abs(current.PopStrength-80)<.01,"The pop strength slider did not set the look");
+  var manualZoom=Visuals<CheckBox>(page).First(b=>Equals(b.Content,"Enable Zoom"));
+  bool gamesOnly=prefs.ZoomGamesOnly,hold=prefs.HoldMouse5Zoom;
+  prefs.ZoomGamesOnly=false;prefs.HoldMouse5Zoom=true;
+  manualZoom.IsChecked=false;manualZoom.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  Call(shell,"HandleZoomBind",true);
+  Check(!prefs.ZoomShortcutEnabled&&!(bool)Field(shell,"zoomed"),"Disabled bind started zoom");
+  manualZoom.IsChecked=true;manualZoom.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+  Check(prefs.ZoomShortcutEnabled&&!(bool)Field(shell,"zoomed"),"Enabling the bind magnified the screen");
+  Call(shell,"HandleZoomBind",false);Call(shell,"HandleZoomBind",true);
+  Check((bool)Field(shell,"zoomed")&&Math.Abs(current.Zoom-1.1)<.0001,"Hold did not start zoom at 1.1x");
+  Call(shell,"HandleZoomBind",false);
+  Check(!(bool)Field(shell,"zoomed")&&manualZoom.IsChecked==true,"Releasing hold should stop zoom but keep the bind enabled");
+  prefs.HoldMouse5Zoom=false;Call(shell,"HandleZoomBind",true);Call(shell,"HandleZoomBind",false);
+  Check((bool)Field(shell,"zoomed"),"Toggle mode stopped on release");
+  Call(shell,"SetZoomShortcutEnabled",false);
+  Check(!(bool)Field(shell,"zoomed")&&manualZoom.IsChecked==false,"Disabling the shortcut should stop active zoom");
+  prefs.ZoomGamesOnly=gamesOnly;prefs.HoldMouse5Zoom=hold;Call(shell,"SetZoomShortcutEnabled",true);
+  var titles=Visuals<SmoothText>(page).Select(t=>t.Text).ToArray();Check(!titles.Contains("Sharpening")&&!titles.Contains("Start it")&&!titles.Contains("Try it")&&!titles.Contains("2  How much")&&!titles.Contains("3  Where it zooms")&&!Visuals<Button>(page).Any(b=>Equals(b.Content,"Zoom on / off")||Equals(b.Content,"Save as profile")),"The zoom card should have no step titles or manual sharpening");
+  var boost=toggle("Enable Night Vision");
+  Visuals<Button>(page).First(b=>Equals(b.Content,"Sound radar")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  var radarPreview=(RadarSample)Field(shell,"radarSample");
+  Check(radarPreview.IsVisible,"Radar preview missing");
+  var radarScene=((Border)radarPreview.Children[0]).Background as ImageBrush;
+  Check(radarScene!=null&&radarScene.ImageSource!=null&&radarScene.Stretch==Stretch.UniformToFill,"Radar preview must show the game image without distortion");
   // The sound radar: off until asked for, with size, place and sensitivity.
   var radarSwitch=toggle("Show where loud sounds come from");Check(!current.RadarOn&&radarSwitch.IsChecked!=true,"The sound radar should start off");
   radarSwitch.IsChecked=true;radarSwitch.RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));Check(current.RadarOn,"The sound radar did not switch on");
@@ -856,20 +1246,20 @@ class ModernUiTests
   Visuals<Button>(page).First(b=>Equals(b.Tag,"Top")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(current.RadarPlace=="Top","The radar place did not change");
   ((Slider)sliders["Radar sensitivity"]).Value=25;Check(Math.Abs(current.RadarSensitivity-25)<.01,"The radar sensitivity did not set the look");
   Check(Field(shell,"radar")==null,"A test started the sound radar");
-  // The shortcut flips Night Vision, but only once the game-rule notice has been accepted.
-  var boost=toggle("Enable Night Vision");current.DarkEnabled=false;prefs.RiskAccepted=false;Call(shell,"ToggleDarkBoost");Check(!current.DarkEnabled,"Night Vision switched on without the rules being reviewed");
-  prefs.RiskAccepted=true;Call(shell,"ToggleDarkBoost");Check(current.DarkEnabled&&boost.IsChecked==true,"The Night Vision shortcut did not switch it on");Call(shell,"ToggleDarkBoost");Check(!current.DarkEnabled&&boost.IsChecked==false,"The Night Vision shortcut did not switch it off");
+  Visuals<Button>(page).First(b=>Equals(b.Content,"Night Vision & Zoom")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  current.DarkEnabled=false;
+  Call(shell,"ToggleDarkBoost");Check(current.DarkEnabled&&boost.IsChecked==true,"The Night Vision shortcut did not switch it on");Call(shell,"ToggleDarkBoost");Check(!current.DarkEnabled&&boost.IsChecked==false,"The Night Vision shortcut did not switch it off");
   // A profile that is loaded brings the switches and sliders along.
-  Call(shell,"LoadLook",new Look{ZoomSharpness=10,Zoom=2},"Probe");
-  Check(Equals(chipOf("Adaptive").Content,"\u2713  Adaptive")&&Math.Abs(((Slider)sliders["Sharpness"]).Value-10)<.01,"Loading a look did not update the zoom controls");
-  Check(radarSwitch.IsChecked==false&&Equals(Visuals<Button>(page).First(b=>Equals(b.Tag,"Off")&&b.Parent is WrapPanel&&((WrapPanel)b.Parent).Children.Count==8).Content,"\u2713  Off")&&Equals(Visuals<Button>(page).First(b=>Equals(b.Tag,"Medium")).Content,"\u2713  Medium"),"Loading a look did not reset Color pop and the radar controls");
+  Call(shell,"LoadLook",new Look{ZoomSharpness=10,Zoom=2,DarkColor="Amber",DarkStrength=68,BlackLevel=12},"Probe");
+  Check((double)Field(sample,"lastLift")==68&&(string)Field(sample,"lastTint")=="Amber"&&(double)Field(sample,"lastBlack")==12,"Vision preview did not follow the saved look");
+  Check(radarSwitch.IsChecked==false&&((Look)Field(shell,"current")).RadarSize=="Medium","Loading a look did not reset radar controls");
   Check(Field(shell,"gpuZoom")==null,"A test started the GPU overlay");
-  // The tint a Night Vision color adds to the GPU path matches what the display matrix uses.
-  var tint=typeof(Shell).GetMethod("TintFor",BindingFlags.Static|BindingFlags.NonPublic);Func<string,float[]> tints=c=>(float[])tint.Invoke(null,new object[]{c});
+  // The display matrix uses the selected Night Vision tint.
+  var tint=typeof(ColorMath).GetMethod("TintFor",BindingFlags.Static|BindingFlags.NonPublic);Func<string,float[]> tints=c=>(float[])tint.Invoke(null,new object[]{c});
   Check(tints("Green")[0]<.2f&&tints("Green")[1]==1f&&tints("White")[0]==1f&&tints("Amber")[2]<.1f&&tints("Cyan")[0]<.2f,"Night Vision tints");
   var tintRow=(WrapPanel)Visuals<Button>(page).First(b=>Equals(b.Tag,"Amber")).Parent;
   Check(string.Join("|",tintRow.Children.Cast<Button>().Select(b=>(string)b.Tag))=="Green|Amber|Cyan|White","Night Vision should offer Green, Amber, Cyan and White only: "+string.Join("|",tintRow.Children.Cast<Button>().Select(b=>(string)b.Tag)));
-  Call(shell,"LoadLook",keptLook,"Desktop");prefs.RiskAccepted=keptRisk;Call(shell,"ShowPage","Video");
+  Call(shell,"LoadLook",keptLook,"Desktop");Call(shell,"ShowPage","Video");
  }
  static void CheckHomePage(Shell shell)
  {
@@ -879,8 +1269,8 @@ class ModernUiTests
   Check(System.Windows.Automation.AutomationProperties.GetName(homeRail)=="Home"&&homeRail.TransformToAncestor(shell).Transform(new Point()).X<colorRail.TransformToAncestor(shell).Transform(new Point()).X,"Home should be the first tab");
   Call(shell,"ShowPage","Home");shell.UpdateLayout();var page=(DependencyObject)Field(shell,"content");
   var words=Visuals<SmoothText>(page).Select(t=>t.Text).ToArray();
-  Check(words.Any(t=>t=="Home")&&Visuals<SmoothText>(page).Any(t=>t.Text=="Home"&&t.FontSize>=(((Preferences)Field(shell,"preferences")).Compact?26:30)),"Home page title");
-  foreach(string card in new[]{"Your display","Shortcuts"})Check(words.Contains(card),"Home is missing "+card);
+  Check(words.Any(t=>t=="Home")&&Visuals<SmoothText>(page).Any(t=>t.Text=="Home"&&t.FontSize>=30),"Home page title");
+  foreach(string card in new[]{"Your display","Shortcuts","Audio mixer","System","Discord","Music"})Check(words.Contains(card),"Home is missing "+card);
   var info=(DisplayInfo)Field(shell,"selected");var mode=DisplayService.GetCurrentMode(info.DeviceName);
   Check(words.Contains(mode.Width+" \u00D7 "+mode.Height)&&words.Any(w=>w.StartsWith(mode.Frequency+" Hz")),"Home does not show the current display mode");
   // Right now (the game and the song) replaced Now playing: it stays, and says when nothing plays.
@@ -893,6 +1283,14 @@ class ModernUiTests
   Check(words.Contains("Home song")&&words.Contains("Home artist"),"Home does not show what is playing");
   typeof(Shell).GetField("ambientTrack",Private).SetValue(shell,null);Call(shell,"UpdateHome");Check(coverImage.Source==null,"Home kept the cover after the track ended");
   Check(!words.Contains("Quick actions")&&!Visuals<Button>(page).Any(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Boost"),"Home should no longer have Quick actions");
+  shell.SetHomeEditing(true);shell.UpdateLayout();
+  var slots=((IEnumerable)Field(shell,"homeSlots")).Cast<HomeSlot>().ToArray();
+  Check(slots[0].DragHandle.IsVisible,"A Home card needs a drag handle while editing");
+  Call(shell,"DropHomeSlot",slots[0],slots[2],true);
+  var homePrefs=(Preferences)Field(shell,"preferences");
+  Check(HomeLayoutText.Parse(homePrefs.HomeLayout)[2].Key==slots[0].Key,"Dropping a Home card did not save its new position");
+  Call(shell,"ResetHomeLayout");shell.SetHomeEditing(false);shell.UpdateLayout();
+  Check(!slots[0].DragHandle.IsVisible,"Home drag handle remained visible after editing");
   Call(shell,"ShowPage","Video");
  }
  static async Task CheckTabSpam(Shell shell)
@@ -921,15 +1319,18 @@ class ModernUiTests
 
  static async Task CheckGear(Shell shell)
  {
-  // The gear copy over the settings sits exactly on the sidebar gear, also after the window changes size, and the two move as one.
-  var rail=(Button)Field(shell,"settingsRailButton");var overlay=(Button)Field(shell,"settingsOverlayGear");var surface=(Grid)Field(shell,"windowSurface");
-  Func<double> gap=()=>(rail.TranslatePoint(new Point(),surface)-overlay.TranslatePoint(new Point(),surface)).Length;
-  shell.UpdateLayout();await Task.Delay(30);Check(gap()<.01,"The settings gear copy is not over the sidebar gear: "+gap());
-  double width=shell.Width,height=shell.Height;shell.Width=shell.MinWidth+120;shell.Height=shell.MinHeight+90;shell.UpdateLayout();await Task.Delay(30);shell.UpdateLayout();
-await Until(()=>((UIElement)Field(shell,"settingsLayer")).Visibility!=Visibility.Collapsed);shell.UpdateLayout();  Check(gap()<.01,"The gear copy did not follow a resize while settings was closed: "+gap());
-  shell.Width=width;shell.Height=height;shell.UpdateLayout();await Task.Delay(30);await Until(()=>((UIElement)Field(shell,"settingsLayer")).Visibility!=Visibility.Collapsed);shell.UpdateLayout();Check(gap()<.01,"The gear copy did not follow the window back: "+gap());
-  Check(ReferenceEquals(rail.RenderTransform,overlay.RenderTransform)&&rail.RenderTransform is ScaleTransform,"The two gears do not move as one");
-  Check(((System.Windows.Media.Effects.BlurEffect)((UIElement)Field(shell,"settingsBackdrop")).Effect).Radius<=12,"The settings blur is too strong");
+  var rail=(Button)Field(shell,"settingsRailButton");
+  var layer=(Grid)Field(shell,"settingsLayer");
+  shell.UpdateLayout();await Task.Delay(30);
+  Check(!All<Button>(layer).Any(b=>Equals(b.Tag,"Settings")),"Unexpected gear above settings");
+  Check(rail.IsVisible&&rail.Opacity==1&&rail.IsHitTestVisible==(layer.Visibility!=Visibility.Visible),"Main gear visibility and input");
+  var search=(TextBox)Field(shell,"settingsSearch");
+  Check(search.ToolTip==null&&search.Padding==new Thickness(0),"Settings search should be aligned and tooltip-free");
+  search.Text="panel quick";
+  var cards=(IDictionary)Field(shell,"settingsCards");
+  Check(((FrameworkElement)cards["Shortcuts"]).Visibility==Visibility.Visible,"Multiword shortcut search failed");
+  search.Clear();
+  Check(((System.Windows.Media.Effects.BlurEffect)((UIElement)Field(shell,"settingsBackdrop")).Effect).Radius<=9,"The settings blur is too strong");
  }
  static async Task CheckSettingsSidebar(Shell shell)
  {
@@ -937,17 +1338,28 @@ await Until(()=>((UIElement)Field(shell,"settingsLayer")).Visibility!=Visibility
   var content=(ContentControl)Field(shell,"settingsContent");var buttons=(IDictionary)Field(shell,"settingsCategoryButtons");var cards=(IDictionary)Field(shell,"settingsCards");
   Call(shell,"SetSettingsOpen",true);await Task.Delay(420);shell.UpdateLayout();await Until(()=>{shell.UpdateLayout();return cards.Values.Cast<FrameworkElement>().All(c=>c.IsVisible&&c.ActualWidth>140);},6000);
   Check((bool)Field(shell,"settingsOverviewShown")&&ReferenceEquals(content.Content,Field(shell,"settingsOverview")),"Settings should open on the grid of categories");
-  Check(cards.Count==8&&cards.Count==buttons.Count&&cards.Values.Cast<FrameworkElement>().All(c=>c.IsVisible&&c.ActualWidth>140),"The grid is missing a category card: "+cards.Count+"/"+buttons.Count+" "+string.Join(", ",cards.Keys.Cast<object>().Select(k=>k+"="+((FrameworkElement)cards[k]).IsVisible+"/"+((FrameworkElement)cards[k]).ActualWidth.ToString("0"))));
+  Check(cards.Values.Cast<Border>().All(c=>c.Background==null),"Settings rows should share a single backdrop");
+  Check(cards.Count==9&&!cards.Contains("Screen Sharing")&&cards.Contains("Audio")&&cards.Count==buttons.Count&&cards.Values.Cast<FrameworkElement>().All(c=>c.IsVisible&&c.ActualWidth>140),"The grid is missing a category card: "+cards.Count+"/"+buttons.Count+" "+string.Join(", ",cards.Keys.Cast<object>().Select(k=>k+"="+((FrameworkElement)cards[k]).IsVisible+"/"+((FrameworkElement)cards[k]).ActualWidth.ToString("0"))));
   Check(!((FrameworkElement)Field(shell,"settingsBack")).IsVisible,"The back button should not show on the grid");
   var appearance=Visuals<Button>(content).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Appearance");appearance.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();await Task.Delay(300);
   Check(!(bool)Field(shell,"settingsOverviewShown")&&(string)Field(shell,"settingsCategory")=="Appearance"&&((FrameworkElement)Field(shell,"settingsBack")).IsVisible,"Clicking a card did not open its category with a back button");
   var back=(Button)Field(shell,"settingsBack");back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();await Task.Delay(300);
   Check((bool)Field(shell,"settingsOverviewShown")&&!back.IsVisible,"The back button did not return to the grid");
+  var search=(TextBox)Field(shell,"settingsSearch");
+  search.Text="footsteps";shell.UpdateLayout();
+  Check(((Border)cards["Audio"]).IsVisible&&cards.Values.Cast<Border>().Count(c=>c.IsVisible)==1,"Audio search should only show the Audio card");
+  Check(((FrameworkElement)((Border)cards["General"]).Parent).Parent is StackPanel&&
+        ((FrameworkElement)((FrameworkElement)((Border)cards["General"]).Parent).Parent).Visibility==Visibility.Collapsed,
+        "Search should hide empty category groups");
+  var audio=Visuals<Button>(content).First(b=>System.Windows.Automation.AutomationProperties.GetName(b)=="Audio");
+  audio.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
+  Check(Visuals<CheckBox>((DependencyObject)content.Content).Any(c=>System.Windows.Automation.AutomationProperties.GetName(c)=="Limit loud sounds"),"Audio should contain the existing limiter");
+  search.Clear();back.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));shell.UpdateLayout();
   var panel=content.Content;Call(shell,"SelectSettingsCategory","General");Call(shell,"SelectSettingsCategory","General");Check(!ReferenceEquals(panel,content.Content)&&!(bool)Field(shell,"settingsOverviewShown"),"Selecting a category did not leave the grid");
   // About: every button works in test mode without opening anything or touching the clipboard.
   Call(shell,"SelectSettingsCategory","About");shell.UpdateLayout();await Task.Delay(300);
   var about=(DependencyObject)content.Content;var words=Visuals<SmoothText>(about).Select(t=>t.Text).ToArray();Check(words.Contains("v"+Design.Version)&&words.Contains("lucent")&&words.Any(w=>w.StartsWith("Version "+Design.Version)),"About is missing its version");
-  var actions=Visuals<Button>(about).ToArray();Check(actions.Length==11,"About buttons (copy, GitHub, Discord, Ko-fi, Report a bug, three folders and files, then show more, check and get of Updates): "+actions.Length);foreach(var action in actions)action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Visuals<SmoothText>(about).Any(t=>t.Text=="Copied"),"Copy did not confirm");
+  var actions=Visuals<Button>(about).ToArray();Check(actions.Length==12&&words.Contains("Third-party notices"),"About should link to the current credits: "+actions.Length);foreach(var action in actions)action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Visuals<SmoothText>(about).Any(t=>t.Text=="Copied"),"Copy did not confirm");
   Call(shell,"SelectSettingsCategory","Appearance");Call(shell,"SetSettingsOpen",false);await Task.Delay(360);
  } static async Task CheckPlayerDock(Shell shell)
  {
@@ -1085,6 +1497,14 @@ await Until(()=>((UIElement)Field(shell,"settingsLayer")).Visibility!=Visibility
   // Reading the timed text of a .lrc file.
   var parsed=LyricsService.Parse("[ar:Someone]\n[00:05.50] First line\n[00:10.00] Second <00:10.5>line\n[00:15.25][01:00.00] Chorus\n[00:20.00] \n","ignored");
   Check(parsed!=null&&parsed.Synced&&parsed.Lines.Count==4&&parsed.Lines[0].Text=="First line"&&Math.Abs(parsed.Lines[0].Time-5.5)<.001&&parsed.Lines[1].Text=="Second line"&&parsed.Lines[2].Text=="Chorus"&&Math.Abs(parsed.Lines[3].Time-60)<.001,"Timed lyrics were not read correctly");
+  var timed=LyricsService.Parse("[00:05.00]<00:05.00>One <00:05.68>two <00:06.51>three<00:07.00>\n[00:08.00]No word timing\n[00:10.00]<00:10.25>Out <00:10.01>of order",null);
+  Check(timed.Lines[0].Words.SequenceEqual(new[]{5.0,5.68,6.51})&&timed.Lines[0].WordEnds[2]==7,"Authored word times should be preserved");
+  Check(timed.Lines[1].Words==null&&timed.Lines[2].Words==null,"Never fabricate timing for plain or broken lines");
+  var enhanced=LyricsService.Parse("[offset:+250]\n[00:02.00]<00:02.00>Sun<00:02.25>rise <00:02.75>now<00:03.50>\n[00:05.00]Bad <00:11.00>stamp\n[00:07.00]Next",null);
+  Check(enhanced.Lines[0].Time==1.75&&enhanced.Lines[0].Words.SequenceEqual(new[]{1.75,2.50})&&enhanced.Lines[0].WordEnds.SequenceEqual(new[]{2.50,3.25}),"Offsets and syllable tags should stay aligned");
+  Check(enhanced.Lines[1].Words==null,"Word timestamps cannot run into the following line");
+  var gap=LyricsService.Parse("[00:02.00]One<00:02.40> <00:03.00>two\n[00:04.25]",null);
+  Check(gap.Lines[0].WordEnds.SequenceEqual(new[]{2.4,4.25}),"Preserve pauses and explicit line stops");
   var plain=LyricsService.Parse(null,"One\nTwo\n\nThree\n");Check(plain!=null&&!plain.Synced&&plain.Lines.Count==4&&plain.Lines[2].Text==""&&plain.Lines[0].Time<0,"Plain lyrics were not read correctly");
   Check(LyricsService.Parse("","  ")==null&&LyricsService.Parse("no stamps here",null)==null,"Empty lyrics should read as nothing");
   // Several answers: the timed one closest to the song's length wins, and a different song is refused.
@@ -1115,7 +1535,8 @@ await Until(()=>((UIElement)Field(shell,"settingsLayer")).Visibility!=Visibility
   Check(view.Lyrics.Items[0].Opacity>.99,"The first line is not shown at full strength before the song reaches it: "+view.Lyrics.Items[0].Opacity);
   // Before the song reaches the first line it is the lit one, and pointing at it must not grey it.
   {var first=view.Lyrics.Items[0];Check(first.Opacity>.99,"The first line should be fully lit before the song starts: "+first.Opacity);first.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=UIElement.MouseEnterEvent,Source=first});first.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=UIElement.MouseLeaveEvent,Source=first});await Task.Delay(300);Check(first.Opacity>.99,"Pointing at the first line greyed it: "+first.Opacity);}
-  view.Lyrics.Update(4.8);Check(view.Lyrics.ActiveIndex==0,"The first line should light as it starts: "+view.Lyrics.ActiveIndex);
+  view.Lyrics.Update(4.8);Check(view.Lyrics.ActiveIndex==-1,"Line highlighted before its timestamp");
+  view.Lyrics.Update(5);Check(view.Lyrics.ActiveIndex==0,"The first line should light as it starts: "+view.Lyrics.ActiveIndex);
   view.Lyrics.Update(61);var items=view.Lyrics.Items;
   await Until(()=>items[11].Opacity>.99&&items[0].Opacity<.4&&Math.Abs(items[11].TransformToAncestor(view.Lyrics).Transform(new Point(0,items[11].ActualHeight/2)).Y-view.Lyrics.ActualHeight*.34)<2);
   Check(view.Lyrics.ActiveIndex==11&&items[11].Opacity>.99&&items[10].Opacity<.4,"The line being sung is not the bright one: "+view.Lyrics.ActiveIndex);
@@ -1288,11 +1709,21 @@ await Until(()=>((UIElement)Field(shell,"settingsLayer")).Visibility!=Visibility
    Call(shell,"ShowPage",(string)name);shell.UpdateLayout();await Task.Delay(40);
    var old=Visuals<TextBlock>((DependencyObject)Field(shell,"content")).FirstOrDefault(x=>!string.IsNullOrEmpty(x.Text));Check(old==null,"Stepped text on "+name+": "+(old==null?"":old.Text));
   }
-  Call(shell,"ShowPage","Resolution");shell.UpdateLayout();var page=(DependencyObject)Field(shell,"content");await Until(()=>{shell.UpdateLayout();return Visuals<ComboBox>(page).All(c=>Visuals<SmoothText>(c).Any(x=>!string.IsNullOrWhiteSpace(x.Text)&&x.Text!="\u2304"));},1500);
-  // (Skipped while the main screen is portrait: its mode is not one of the listed landscape modes, so nothing is selected; that depends on this PC's setup.)
-  if(System.Windows.Forms.Screen.PrimaryScreen.Bounds.Height<=System.Windows.Forms.Screen.PrimaryScreen.Bounds.Width)foreach(var combo in Visuals<ComboBox>(page))Check(Visuals<SmoothText>(combo).Any(x=>!string.IsNullOrWhiteSpace(x.Text)&&x.Text!="\u2304"),"Dropdown shows no text: "+string.Join(" | ",Visuals<SmoothText>(combo).Select(x=>"["+x.Text+"]").ToArray())+" items="+combo.Items.Count+" selected="+combo.SelectedIndex);
+  Call(shell,"ShowPage","Resolution");shell.UpdateLayout();var page=(DependencyObject)Field(shell,"content");
+  // Collapsed sections have no rendered text. Exercise each section while it is visible.
+  foreach(string section in new[]{"Stretch & scaling","Resolution"})
+  {
+   Visuals<Button>(page).First(b=>Equals(b.Content,section)).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+   shell.UpdateLayout();
+   var combos=Visuals<ComboBox>(page).Where(c=>c.IsVisible).ToArray();
+   if(section=="Stretch & scaling")Check(combos.Any(c=>System.Windows.Automation.AutomationProperties.GetName(c)=="Window to stretch"),"Missing stretch picker");
+   Func<ComboBox,bool> hasText=c=>Visuals<SmoothText>(c).Any(x=>!string.IsNullOrWhiteSpace(x.Text)&&x.Text!="\u2304");
+   await Until(()=>{shell.UpdateLayout();return combos.All(hasText);},1500);
+   if(System.Windows.Forms.Screen.PrimaryScreen.Bounds.Height<=System.Windows.Forms.Screen.PrimaryScreen.Bounds.Width)
+    foreach(var combo in combos)Check(hasText(combo),"Dropdown shows no text in "+section+": "+System.Windows.Automation.AutomationProperties.GetName(combo)+" items="+combo.Items.Count+" selected="+combo.SelectedIndex);
+  }
   // Text buttons dip when pressed and spring back without scaling up on hover; a small icon button grows.
-  var wide=Visuals<Button>(page).First(b=>b.ActualWidth>=64&&b.IsEnabled&&b.Template.FindName("Glow",b)!=null);
+  var wide=Visuals<Button>(page).First(b=>b.IsVisible&&!Design.GetStill(b)&&b.ActualWidth>=64&&b.IsEnabled&&b.Template.FindName("Glow",b)!=null);
   Func<Button,RoutedEvent,bool> mouse=(b,ev)=>{b.RaiseEvent(new MouseEventArgs(Mouse.PrimaryDevice,Environment.TickCount){RoutedEvent=ev});return true;};
   mouse(wide,Mouse.MouseEnterEvent);await Task.Delay(180);Check(wide.RenderTransform is ScaleTransform&&Math.Abs(((ScaleTransform)wide.RenderTransform).ScaleX-1)<.001,"Text button scaled on hover");var glow=(UIElement)wide.Template.FindName("Glow",wide);Check(glow!=null&&glow.Opacity>.9,"Button glow did not light on hover");
   var wideScale=(ScaleTransform)wide.RenderTransform;wide.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,Environment.TickCount,MouseButton.Left){RoutedEvent=UIElement.PreviewMouseLeftButtonDownEvent});for(int i=0;i<80&&wideScale.ScaleX>=.999;i++)await Task.Delay(10);Check(wideScale.ScaleX<.999,"Text button did not dip when pressed: "+wideScale.ScaleX);

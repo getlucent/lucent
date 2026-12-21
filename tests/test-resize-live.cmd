@@ -1,5 +1,12 @@
 @echo off
 setlocal
+pushd "%~dp0..\source" || exit /b 1
+call :run %*
+set "RESULT=%ERRORLEVEL%"
+popd
+exit /b %RESULT%
+
+:run
 set "FRAME=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
 rem Resizes the real main window on a display that is not the primary one and measures what each step costs, with parts switched off one at a time. Skips with one display.
 rem Usage: test-glass-live.cmd [folder for the pictures]

@@ -15,11 +15,9 @@ internal static class LogicTests
         var dim=Transform(ColorMath.Build(new Look {Dim=50}),1,1,1);Check(Math.Abs(dim[0]-.5)<.0001&&Math.Abs(dim[1]-.5)<.0001&&Math.Abs(dim[2]-.5)<.0001,"Dimming changed channels unequally");
         // Night Vision is drawn by the GPU (Smart shadows, the only way now), so the display matrix never brightens: not even for an old look saved as Fast.
         var oldFast=ColorMath.Build(new Look {DarkEnabled=true,DarkSmart=false,DarkStrength=60,DarkColor="White"});var smart=ColorMath.Build(new Look {DarkEnabled=true,DarkSmart=true,DarkStrength=60,DarkColor="Green"});
-        Check(ColorMath.Equal(oldFast,ColorMath.Identity())&&ColorMath.Equal(smart,ColorMath.Identity()),"Night Vision must only lift the picture on the GPU, never through the display matrix");
-        var vice=new Preferences();
-        Check(vice.SunsetOn(new DateTime(2026,11,30,23,59,0))&&!Preferences.SunsetIsSetting(new DateTime(2026,11,30)),"Vice Sunset must be on, with no setting, through November 2026");
-        Check(Preferences.SunsetIsSetting(new DateTime(2026,12,1))&&!vice.SunsetOn(new DateTime(2026,12,1))&&!vice.SunsetOn(new DateTime(2027,3,1)),"From December 1st Vice Sunset is a setting, off by default");
-        vice.SunsetSwitchedOn=true;Check(vice.SunsetOn(new DateTime(2026,12,5)),"Vice Sunset switched on in December stays on");
+        Check(ColorMath.Equal(oldFast,ColorMath.Identity())&&ColorMath.Equal(smart,ColorMath.Identity()),"Night Vision should never add a gray pedestal");
+        Check(ColorMath.SmartShadow(0,1,0)==0&&ColorMath.SmartShadow(1,1,0)==1,"True black and white must stay fixed");
+        Check(ColorMath.SmartShadow(.1,1,0)>.35&&ColorMath.SmartShadow(.9,1,0)<.92,"Lift shadows and protect highlights");
         var fresh=new Look();Check(fresh.DarkSmart&&!fresh.ZoomFollow&&fresh.ZoomSharpness==30,"New look defaults use Smart shadows and keep zoom centered");
         var wasFast=new Preferences();wasFast.Desktop.DarkSmart=false;StateStore.Normalize(wasFast);Check(wasFast.Desktop.DarkSmart,"A look saved with Fast Night Vision should become Smart shadows");
         var cleanPrefs=new Preferences();cleanPrefs.Desktop.DarkColor="Clean";cleanPrefs.Profiles.Add(new GameProfile {Look=new Look {DarkColor="Clean"}});StateStore.Normalize(cleanPrefs);Check(cleanPrefs.Desktop.DarkColor=="White"&&cleanPrefs.Profiles[0].Look.DarkColor=="White","A saved Clean tint should become White, which is the same thing");
@@ -153,10 +151,10 @@ internal static class LogicTests
         }
         using(var soft=RadarRenderer.Render(new double[]{0,0,.15,0,0,0,0,0},240))using(var hard=RadarRenderer.Render(new double[]{0,0,1,0,0,0,0,0},240))
             Check(soft.GetPixel(225,120).A<hard.GetPixel(225,120).A,"A louder sound should be brighter");
-        var fresh2=new Look();Check(fresh2.PopColor=="Off"&&!fresh2.RadarOn&&fresh2.RadarSize=="Medium"&&fresh2.RadarPlace=="Center"&&fresh2.PopStrength==60&&fresh2.RadarSensitivity==60,"New look defaults keep Color pop and the radar off");
-        var strange=new Preferences();strange.Desktop.PopColor="Purple";strange.Desktop.RadarSize="Huge";strange.Desktop.RadarPlace="Nowhere";strange.Desktop.PopStrength=500;strange.Desktop.RadarSensitivity=-9;StateStore.Normalize(strange);
-        Check(strange.Desktop.PopColor=="Off"&&strange.Desktop.RadarSize=="Medium"&&strange.Desktop.RadarPlace=="Center"&&strange.Desktop.PopStrength==100&&strange.Desktop.RadarSensitivity==0,"Saved Color pop and radar values are pulled back into range");
-        Check(ColorPop.HueFor("Off")==-1&&ColorPop.HueFor("Red")==0&&Math.Abs(ColorPop.HueFor("Green")-1/3d)<.001&&ColorPop.HueFor("nonsense")==-1,"Color pop hues");        // Updates: reading versions, choosing where to ask, reading what comes back, and never opening anything but a secure address. No request is made.
+        var fresh2=new Look();Check(!fresh2.RadarOn&&fresh2.RadarSize=="Medium"&&fresh2.RadarSensitivity==60,"Radar defaults");
+        var strange=new Preferences();strange.Desktop.RadarSize="Huge";strange.Desktop.RadarPlace="Nowhere";strange.Desktop.RadarSensitivity=-9;StateStore.Normalize(strange);
+        Check(strange.Desktop.RadarSize=="Medium"&&strange.Desktop.RadarPlace=="Center"&&strange.Desktop.RadarSensitivity==0,"Radar normalization");
+        // Updates: reading versions, choosing where to ask, reading what comes back, and never opening anything but a secure address. No request is made.
         Check(Updates.ParseVersion("0.6.27").Equals(new Version(0,6,27,0))&&Updates.ParseVersion("v1.2").Equals(new Version(1,2,0,0))&&Updates.ParseVersion("Lucent 2.0.1 (beta)").Equals(new Version(2,0,1,0))&&Updates.ParseVersion("latest")==null&&Updates.ParseVersion("")==null&&Updates.ParseVersion(null)==null,"Version text is not read correctly");
         Check(Updates.FeedUrl("owner/lucent")=="https://api.github.com/repos/owner/lucent/releases/latest"&&Updates.FeedUrl(" https://example.com/lucent.json ")=="https://example.com/lucent.json"&&Updates.FeedUrl("http://example.com/x.json")==null&&Updates.FeedUrl("file:///C:/x")==null&&Updates.FeedUrl("owner/repo/extra")==null&&Updates.FeedUrl("")==null&&Updates.FeedUrl("rm -rf /")==null,"Only an owner/repository or an https address may be checked");
         var release=Updates.Parse("{\"tag_name\":\"v0.7.0\",\"html_url\":\"https://github.com/owner/lucent/releases/tag/v0.7.0\",\"body\":\"New home page\\r\\nFaster zoom\",\"draft\":false,\"prerelease\":false}");
@@ -164,6 +162,8 @@ internal static class LogicTests
         var plainFile=Updates.Parse("{\"version\":\"0.8.1\",\"url\":\"https://example.com/get\",\"notes\":\"Fixes\"}");Check(plainFile!=null&&plainFile.Latest.Equals(new Version(0,8,1,0))&&plainFile.Url=="https://example.com/get","A plain version file was not read");
         Check(Updates.Parse("{\"tag_name\":\"v9.0.0\",\"prerelease\":true}")==null&&Updates.Parse("{\"tag_name\":\"v9.0.0\",\"draft\":true}")==null&&Updates.Parse("not json")==null&&Updates.Parse("{\"tag_name\":\"nightly\"}")==null&&Updates.Parse("[]")==null,"A draft, a pre-release or nonsense must not count as an update");
         Check(Updates.Parse("{\"version\":\"1.0\",\"notes\":\""+new string('x',900)+"\"}").Notes.Length==900&&Updates.Parse("{\"version\":\"1.0\",\"notes\":\""+new string('x',9000)+"\"}").Notes.Length<=8001,"Release notes should be kept whole, and only a runaway text cut");
+        var baseline=Updates.Parse("{\"tag_name\":\"v1.1226.2.6\",\"name\":\"Lucent 1.0\"}");
+        Check(baseline.DisplayVersion=="1.0"&&Updates.IsNewer(baseline,new Version(1,1226,2,5)),"The new public version must still update older installs");
         Check(Updates.NotesPreview("a\nb")=="a\nb"&&Updates.NotesPreview(string.Join("\n",new string[12]))!=string.Join("\n",new string[12])&&Updates.NotesPreview(new string('y',900)).Length<=521,"The notes preview should be the start of long notes");
         // Release names: 1.MMYY, with .2 to .99 for more builds in a month; the year counts before the month when comparing.
         Check(Updates.ReleaseName(new DateTime(2026,11,6),1)=="1.1126"&&Updates.ReleaseName(new DateTime(2027,2,14),1)=="1.0227"&&Updates.ReleaseName(new DateTime(2026,11,20),3)=="1.1126.3"&&Updates.ReleaseName(new DateTime(2026,11,20),150)=="1.1126.99","Release names do not follow 1.MMYY");
@@ -220,6 +220,7 @@ internal static class LogicTests
         PaletteChecks();
         VisionChecks();
         StretchChecks();
+        SmartProfileChecks();
         GameSessionChecks();
         Console.WriteLine("PASS: neutral/legacy-range/red-only/dim matrices, black-body red filter, crosshair rendering/styles/codes/migration, finite high-strength matrix, distinct icons, independent profile snapshots, atomic persistence and backup, system/Vanguard/game/lucent process protections and verified publisher checks, lazy effects lifecycle. No live color/audio/display writes were invoked.");
         string fixtureFolder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","ram-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(fixtureFolder);
@@ -241,6 +242,31 @@ internal static class LogicTests
         return body;
     }
     // ---- The game session: launchers a game needs are never closed, the right power plan is picked, the session file keeps what to put back.
+    static void SmartProfileChecks()
+    {
+        var p=new GameProfile{Name="Night race",Executable=@"C:\Games\private.exe",Launch="steam://rungameid/23",
+            UseResolution=true,ResolutionWidth=1920,ResolutionHeight=1080,RefreshHz=144,
+            UseStretch=true,Stretch=1.33,BoostMode="Custom",FastPower=true,FreeMemory=true,
+            UseMusicVolume=true,MusicVolume=28,UseDiscordVolume=true,DiscordVolume=70,
+            UseCrosshair=true,CrosshairOn=true,Crosshair=new CrosshairSettings{Gap=8}};
+        p.Look.Saturation=160;p.Look.DarkEnabled=true;p.Look.Vision="Protanopia";
+        var code=ProfileCode.Encode(p);
+        var copy=ProfileCode.Decode(code);
+        Check(copy!=null&&copy.Name==p.Name&&copy.Executable==""&&copy.Launch==""&&copy.UseResolution&&copy.RefreshHz==144&&copy.Stretch==1.33&&copy.UseStretch&&
+            copy.UseMusicVolume&&copy.MusicVolume==28&&copy.UseDiscordVolume&&copy.DiscordVolume==70&&copy.Crosshair.Gap==8&&copy.CrosshairOn&&copy.UseCrosshair&&
+            copy.Look.Saturation==160&&copy.Look.DarkEnabled&&copy.Look.Vision=="Protanopia"&&copy.BoostMode=="Custom"&&copy.FreeMemory&&copy.FastPower,"Profile code round trip");
+        p.Executable="different";p.Launch="different";
+        Check(ProfileCode.Encode(p)==code,"Private launch details changed the code");
+        Check(ProfileCode.Decode(code.Substring(0,code.Length-6))==null&&ProfileCode.Decode(code.Insert(15,"ABCD"))==null&&ProfileCode.Decode("LCP1-#")==null&&ProfileCode.Decode(new string('a',5000))==null,"Damaged profile codes accepted");
+        p.Crosshair.Image="private.png";p.Stretch=double.NaN;p.RefreshHz=-50;p.MusicVolume=125;
+        copy=ProfileCode.Decode(ProfileCode.Encode(p));
+        Check(!copy.UseCrosshair&&copy.Crosshair==null&&copy.MusicVolume==100&&copy.RefreshHz==0&&copy.Stretch==4.0/3,"Portable profile limits");
+        Check(GameProfile.WantsSession(p,false)&&!GameProfile.WantsSession(new GameProfile{BoostMode="Off"},true)&&GameProfile.WantsSession(new GameProfile(),true)&&!GameProfile.WantsSession(null,false),"Game Boost overrides");
+        var prefs=new Preferences();prefs.Profiles.Add(copy);prefs.PanelMixer=false;
+        StateStore.Save(prefs);var reloaded=StateStore.Load();
+        Check(!reloaded.PanelMixer&&reloaded.Profiles[0].BoostMode=="Custom"&&reloaded.Profiles[0].UseStretch,"Smart settings persistence");
+        Console.WriteLine("PASS: profile sharing, privacy, clipping, storage and per-game Boost.");
+    }
     static void GameSessionChecks()
     {
         var chosen=new[]{"discord","steam","epic","spotify","riot-client","brave","xbox"};
@@ -262,6 +288,7 @@ internal static class LogicTests
         Check(PowerPlans.Fastest(plans).Id==exitlag.Id,"Game session: an Ultimate plan a game tool added is not preferred");
         plans.Add(new PowerPlans.Plan{Id=PowerPlans.UltimatePerformance,Name="Ultimate Performance"});
         Check(PowerPlans.Fastest(plans).Id==PowerPlans.UltimatePerformance,"Game session: Windows' own Ultimate Performance is not picked first");
+        Check(PowerPlans.Resolve(plans,Guid.Empty).Id==PowerPlans.UltimatePerformance&&PowerPlans.Resolve(plans,exitlag.Id)==exitlag&&PowerPlans.Resolve(plans,PowerPlans.Balanced).Id==PowerPlans.Balanced&&PowerPlans.Resolve(plans,Guid.NewGuid())==null,"Automatic, custom, balanced and missing session plans");
         Check(PowerPlans.IsFast(exitlag)&&!PowerPlans.IsFast(plans[0])&&!PowerPlans.IsFast(plans[2])&&!PowerPlans.IsFast(new PowerPlans.Plan{Id=Guid.NewGuid(),Name="Balanced performance"}),"Game session: fast plans are not told apart");
         Check(PowerPlans.Fastest(new System.Collections.Generic.List<PowerPlans.Plan>{new PowerPlans.Plan{Id=PowerPlans.Balanced,Name="Balanced"}})==null,"Game session: a PC with only Balanced must not get a plan");
         // the session file
@@ -277,7 +304,21 @@ internal static class LogicTests
     // ---- Window stretch: the shape of the stretched window and the looks under the slider (nothing here touches a window or the screen).
     static void StretchChecks()
     {
+        var target=new StretchTarget {Title="VALORANT",Program="VALORANT-Win64-Shipping",Game=true};
+        Check(target.Label=="VALORANT"&&target.Program=="VALORANT-Win64-Shipping","Window picker must show only the game title and keep the original process name");
+        target.Title="";Check(target.Label=="VALORANT"&&StretchTarget.CleanName("Example-Windows-64-Shipping.exe")=="Example","Window name fallback");
+        Check(new StretchTarget{Title="Lucent",Program="Lucent"}.Label=="Lucent","Duplicate window name");
         // the window's width for a stretch: screen width / stretch, even, kept between no stretch and twice as wide
+        var access=new DesktopOverlayAccess();var zoom=new object();var stretch=new object();
+        Check(access.TryEnter(zoom),"Zoom should open on a free display pipeline");
+        access.SetStretch(stretch,true);
+        Check(access.StretchActive&&!access.TryEnter(stretch)&&!access.TryEnter(zoom),"Stretch should wait for Zoom to release capture");
+        access.Leave(zoom);
+        Check(access.TryEnter(stretch)&&!access.TryEnter(zoom),"A waiting Stretch should get exclusive capture");
+        access.Leave(zoom);
+        Check(!access.TryEnter(zoom),"A former owner should not be able to release Stretch's capture");
+        access.Leave(stretch);access.SetStretch(stretch,false);
+        Check(access.TryEnter(zoom)&&!access.StretchActive,"Zoom should resume once Stretch ends");
         Check(StretchShape.Width(1920,4/3.0)==1440&&StretchShape.Width(1920,1)==1920&&StretchShape.Width(1920,.5)==1920&&StretchShape.Width(1920,9)==960&&StretchShape.Width(2560,4/3.0)==1920,"Window stretch: the window's width is wrong");
         Check(StretchShape.Width(1920,1.111)%2==0&&StretchShape.Width(1920,1.4222)==1350,"Window stretch: the width is not even");
         // the slider value for a resolution's look, and back
@@ -290,13 +331,13 @@ internal static class LogicTests
     static void HomeLayoutChecks()
     {
         var standard=HomeLayoutText.Parse("");
-        Check(string.Join(",",standard.Select(e=>e.Key))=="now,display,pc,shortcuts,playtime"&&standard[0].Full&&standard.Skip(1).All(e=>!e.Full)&&standard.All(e=>!e.Hidden),"The standard Home layout is wrong: "+HomeLayoutText.Serialize(standard));
+        Check(string.Join(",",standard.Select(e=>e.Key))=="now,mixer,display,pc,shortcuts,playtime"&&standard[0].Full&&standard[1].Full&&standard.Skip(2).All(e=>!e.Full)&&standard.All(e=>!e.Hidden),"The standard Home layout is wrong: "+HomeLayoutText.Serialize(standard));
         var mine=HomeLayoutText.Parse("!pc:f;actions:h;shortcuts:h;display:f");
-        Check(string.Join(",",mine.Select(e=>e.Key))=="now,pc,shortcuts,display,playtime"&&mine[1].Hidden&&mine[1].Full&&!mine[2].Full&&mine[3].Full&&!mine[4].Hidden,"A saved Home layout was not read back in order: "+HomeLayoutText.Serialize(mine));
+        Check(string.Join(",",mine.Select(e=>e.Key))=="now,mixer,pc,shortcuts,display,playtime"&&mine[2].Hidden&&mine[2].Full&&!mine[3].Full&&mine[4].Full&&!mine[5].Hidden,"A saved Home layout was not read back in order: "+HomeLayoutText.Serialize(mine));
         // The old "Now playing" card became "Right now": it keeps its place and is shown, full width.
         var moved=HomeLayoutText.Parse("display:h;!playing:h;pc:h");
-        Check(string.Join(",",moved.Select(e=>e.Key))=="display,now,pc,shortcuts,playtime"&&!moved[1].Hidden&&moved[1].Full,"Now playing did not become Right now in its place: "+HomeLayoutText.Serialize(moved));
-        Check(HomeLayoutText.Parse("pc:h;pc:f;nonsense:h;;;:x;display").Count==5&&HomeLayoutText.Parse("pc:h;pc:f;nonsense:h").Count(e=>e.Key=="pc")==1,"A damaged Home layout lost or doubled a card");
+        Check(string.Join(",",moved.Select(e=>e.Key))=="display,now,mixer,pc,shortcuts,playtime"&&!moved[1].Hidden&&moved[1].Full,"Now playing did not become Right now in its place: "+HomeLayoutText.Serialize(moved));
+        Check(HomeLayoutText.Parse("pc:h;pc:f;nonsense:h;;;:x;display").Count==6&&HomeLayoutText.Parse("pc:h;pc:f;nonsense:h").Count(e=>e.Key=="pc")==1,"A damaged Home layout lost or doubled a card");
         Check(HomeLayoutText.Clean(HomeLayoutText.Serialize(mine))==HomeLayoutText.Serialize(mine)&&HomeLayoutText.Clean(null)==HomeLayoutText.Clean(""),"Cleaning a Home layout is not stable");
         var prefs=new Preferences{HomeLayout="garbage;;"};StateStore.Normalize(prefs);
         Check(prefs.HomeLayout==HomeLayoutText.Clean(""),"A broken Home layout was not put right when settings were read");
@@ -382,7 +423,7 @@ internal static class LogicTests
         var activity=DiscordActivity.Build(rust,on,now);
         var stamps=(System.Collections.Generic.Dictionary<string,object>)activity["timestamps"];
         var assets=(System.Collections.Generic.Dictionary<string,object>)activity["assets"];
-        Check((int)activity["type"]==0&&(string)activity["name"]=="Rust"&&(string)activity["details"]=="Rust"&&(string)activity["state"]=="with Lucent"&&!((System.Collections.Generic.Dictionary<string,object>)activity["assets"]).ContainsKey("large_text")&&(long)stamps["start"]==unix-101*60000,"The status for a game is wrong");
+        Check((int)activity["type"]==0&&(string)activity["name"]=="Rust"&&!activity.ContainsKey("details")&&(string)activity["state"]=="with Lucent"&&!((System.Collections.Generic.Dictionary<string,object>)activity["assets"]).ContainsKey("large_text")&&(long)stamps["start"]==unix-101*60000,"The status for a game is wrong");
         Check((string)assets["large_image"]=="https://cdn.discordapp.com/app-icons/1/abc.png"&&(string)assets["small_image"]=="lucent"&&(string)assets["small_text"]=="Lucent","The game picture should be large with the Lucent mark small in its corner, like Medal");
         Check(((object[])activity["buttons"]).Length==1&&((System.Collections.Generic.Dictionary<string,object>)((object[])activity["buttons"])[0])["url"].ToString().StartsWith("https://github.com/"),"The Get Lucent button is wrong");
         var plain=DiscordActivity.Build(new PresenceInfo{Game="Rust",Since=now},new PresenceOptions{Timeline=false,Button=false},now);
@@ -392,7 +433,7 @@ internal static class LogicTests
         Check((int)DiscordActivity.Build(new PresenceInfo{Game="Rust",Since=now},new PresenceOptions(),now)["type"]==0,"A game always shows as Playing (Competing is gone)");
         // A PlayStation game through Remote Play: "Playing GTA VI" on PlayStation; until a game is picked it is just "PlayStation".
         var ps=DiscordActivity.Build(new PresenceInfo{Game="GTA VI",Since=now,OnPlayStation=true},new PresenceOptions(),now);
-        Check((string)ps["name"]=="GTA VI"&&(string)ps["details"]=="GTA VI"&&(string)ps["state"]=="on PlayStation, with Lucent"&&((string)ps["state"]).Contains("PlayStation")&&!((string)DiscordActivity.Build(new PresenceInfo{Game="Rust",Since=now},new PresenceOptions(),now)["state"]).Contains("PlayStation"),"A PlayStation game should say it is on PlayStation (and a PC game should not)");
+        Check((string)ps["name"]=="GTA VI"&&!ps.ContainsKey("details")&&(string)ps["state"]=="on PlayStation, with Lucent"&&((string)ps["state"]).Contains("PlayStation")&&!((string)DiscordActivity.Build(new PresenceInfo{Game="Rust",Since=now},new PresenceOptions(),now)["state"]).Contains("PlayStation"),"A PlayStation game should say it is on PlayStation (and a PC game should not)");
         var psPrefs=new Preferences{PlayStationGame=null,PlayStationRecent=new System.Collections.Generic.List<string>{"GTA VI"," gta vi ","",null,"FC 26"}};StateStore.Normalize(psPrefs);
         Check(psPrefs.PlayStationGame==""&&psPrefs.PlayStationRecent.Count==2,"PlayStation picks are not cleaned when read: "+string.Join(",",psPrefs.PlayStationRecent));
         var plainAssets=(System.Collections.Generic.Dictionary<string,object>)plain["assets"];
@@ -421,7 +462,7 @@ internal static class LogicTests
             SongCovers.Reset();SongCovers.SearchFetcher=keptCover;
         }
         Check(DiscordActivity.Build(songNow,new PresenceOptions{Songs=false},now)==null,"With songs off a playing song must not be shown");
-        Check((string)DiscordActivity.Build(new PresenceInfo{Game="Rust",Title="Nvr again",Duration=100},new PresenceOptions{Songs=true},now)["details"]=="Rust","A running game comes before a song");
+        Check((string)DiscordActivity.Build(new PresenceInfo{Game="Rust",Title="Nvr again",Duration=100},new PresenceOptions{Songs=true},now)["name"]=="Rust","A running game comes before a song");
         Check(new Preferences().DiscordSongs,"Show songs should be on by default (Discord itself is off until switched on)");
         // The cover comes from Deezer's answer: the result with the same title and artist, from Deezer's own servers.
         string deezer="{\"data\":[{\"title\":\"Other\",\"artist\":{\"name\":\"Yeat\"},\"album\":{\"cover_big\":\"https://e-cdns-images.dzcdn.net/images/cover/wrong/500x500.jpg\"}},{\"title\":\"Nvr again\",\"artist\":{\"name\":\"Yeat\"},\"album\":{\"cover_big\":\"https://e-cdns-images.dzcdn.net/images/cover/right/500x500.jpg\"}}]}";
@@ -468,7 +509,7 @@ internal static class LogicTests
         client.Set(DiscordActivity.Build(rust,on,now));
         string sent;for(int i=0;i<100&&!received.TryPeek(out sent);i++)System.Threading.Thread.Sleep(50);
         received.TryDequeue(out sent);
-        Check(sent!=null&&sent.Contains("\"cmd\":\"SET_ACTIVITY\"")&&sent.Contains("\"name\":\"Rust\"")&&sent.Contains("\"details\":\"Rust\"")&&sent.Contains("\"type\":0")&&sent.Contains("\"pid\":"),"Discord did not get the game: "+sent);
+        Check(sent!=null&&sent.Contains("\"cmd\":\"SET_ACTIVITY\"")&&sent.Contains("\"name\":\"Rust\"")&&!sent.Contains("\"details\":")&&sent.Contains("\"type\":0")&&sent.Contains("\"pid\":"),"Discord did not get the game: "+sent);
         client.Set(null);
         for(int i=0;i<100&&!received.TryPeek(out sent);i++)System.Threading.Thread.Sleep(50);
         received.TryDequeue(out sent);

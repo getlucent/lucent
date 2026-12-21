@@ -21,6 +21,8 @@ namespace Lucent
         public string Text;
         // When each word starts, from lyrics that time their words ("<01:02.30>word"); null when only the line is timed.
         public double[] Words;
+        public double[] WordEnds;
+        public double? End;
     }
 
     internal sealed class LyricsResult
@@ -36,30 +38,73 @@ namespace Lucent
     {
         static readonly Dictionary<string,LyricsResult> cache=new Dictionary<string,LyricsResult>();
         static readonly CultureInfo Invariant=CultureInfo.InvariantCulture;
+        static readonly Regex LineStamp=new Regex(@"\G\s*\[(\d+):(\d+(?:[.:]\d+)?)\]");
+        static readonly Regex WordStamp=new Regex(@"<(\d+):(\d+(?:[.:]\d+)?)>");
 
         // Turns the text of a .lrc file ("[01:23.45] words") into lines in time order. Plain text becomes lines without times.
         internal static LyricsResult Parse(string synced,string plain)
         {
-            var timed=new List<LyricLine>();
             if(!string.IsNullOrWhiteSpace(synced))
             {
-                foreach(string raw in synced.Replace("\r","").Split('\n'))
+                var offsetTag=Regex.Match(synced,@"\[offset:\s*([+-]?\d+)\s*\]",RegexOptions.IgnoreCase);
+                int milliseconds;
+                double shift=offsetTag.Success&&int.TryParse(offsetTag.Groups[1].Value,out milliseconds)?-milliseconds/1000d:0;
+                var timed=new List<LyricLine>();
+                var stops=new List<double>();
+                foreach(string row in synced.Replace("\r","").Split('\n'))
                 {
-                    var stamps=Regex.Matches(raw,@"\[(\d+):(\d+(?:[.:]\d+)?)\]");
-                    if(stamps.Count==0)continue;
-                    string words=Regex.Replace(raw,@"\[[^\]]*\]","");
-                    string text=Regex.Replace(words,@"<\d+:\d+(?:[.:]\d+)?>","").Trim();
-                    if(text.Length==0)continue;
-                    // A line sung once can carry the times of its words.
-                    double[] wordTimes=stamps.Count==1?WordTimes(words,text):null;
-                    foreach(Match stamp in stamps)
+                    string raw=row.TrimStart('\uFEFF');
+                    var starts=new List<double>();
+                    int offset=0;
+                    for(var stamp=LineStamp.Match(raw);stamp.Success;stamp=stamp.NextMatch())
                     {
-                        double minutes,seconds;
-                        if(!double.TryParse(stamp.Groups[1].Value,NumberStyles.Float,Invariant,out minutes)||!double.TryParse(stamp.Groups[2].Value.Replace(':','.'),NumberStyles.Float,Invariant,out seconds))continue;
-                        timed.Add(new LyricLine {Time=minutes*60+seconds,Text=text,Words=wordTimes});
+                        double start;
+                        if(TryStamp(stamp,out start))starts.Add(start);
+                        offset=stamp.Index+stamp.Length;
                     }
+                    if(starts.Count==0)continue;
+                    string tagged=raw.Substring(offset);
+                    string text=WordStamp.Replace(tagged,"").Trim();
+                    // A blank timestamp can mark where the previous lyric stops.
+                    if(text.Length==0){stops.AddRange(starts);continue;}
+                    double[] wordEnds=null;
+                    double? end=null;
+                    double[] wordTimes=starts.Count==1?WordTimes(tagged,starts[0],out wordEnds,out end):null;
+                    foreach(double start in starts)
+                        timed.Add(new LyricLine {Time=start,Text=text,Words=wordTimes,WordEnds=wordEnds,End=end});
                 }
-                if(timed.Count>0)return new LyricsResult {Lines=timed.OrderBy(x=>x.Time).ToList(),Synced=true};
+                if(timed.Count>0)
+                {
+                    timed=timed.OrderBy(line=>line.Time).ToList();
+                    stops.Sort();
+                    int stop=0;
+                    for(int i=0;i<timed.Count;i++)
+                    {
+                        var line=timed[i];
+                        while(stop<stops.Count&&stops[stop]<=line.Time)stop++;
+                        double boundary=i+1<timed.Count?timed[i+1].Time:double.PositiveInfinity;
+                        if(stop<stops.Count)boundary=Math.Min(boundary,stops[stop]);
+                        if(line.Words!=null&&(line.Words.Last()>=boundary||line.WordEnds.Last()>boundary))
+                        {
+                            line.Words=line.WordEnds=null;line.End=null;
+                        }
+                        if(line.End==null&&stop<stops.Count&&(i==timed.Count-1||stops[stop]<timed[i+1].Time))
+                            line.End=stops[stop];
+                        if(line.Words!=null&&line.End.HasValue&&line.WordEnds.Last()==line.Words.Last())
+                            line.WordEnds[line.WordEnds.Length-1]=line.End.Value;
+                    }
+                    if(shift!=0)foreach(var line in timed)
+                    {
+                        line.Time=Math.Max(0,line.Time+shift);
+                        if(line.End.HasValue)line.End=Math.Max(0,line.End.Value+shift);
+                        if(line.Words==null)continue;
+                        for(int k=0;k<line.Words.Length;k++){
+                            line.Words[k]=Math.Max(0,line.Words[k]+shift);
+                            line.WordEnds[k]=Math.Max(0,line.WordEnds[k]+shift);
+                        }
+                    }
+                    return new LyricsResult {Lines=timed,Synced=true};
+                }
             }
             if(!string.IsNullOrWhiteSpace(plain))
             {
@@ -70,26 +115,53 @@ namespace Lucent
             }
             return null;
         }
-        // The start of each word of a line written "<00:12.10>Some <00:12.60>words", one time per word of the plain text; null when the line has no
-        // word times or they don't match its words. Several words after one time share the time to the next one.
-        static double[] WordTimes(string tagged,string text)
+        static bool TryStamp(Match stamp,out double time)
         {
-            var tags=Regex.Matches(tagged,@"<(\d+):(\d+(?:[.:]\d+)?)>");
+            double minutes,seconds;
+            time=0;
+            if(!double.TryParse(stamp.Groups[1].Value,NumberStyles.Float,Invariant,out minutes)||
+               !double.TryParse(stamp.Groups[2].Value.Replace(':','.'),NumberStyles.Float,Invariant,out seconds))return false;
+            time=minutes*60+seconds;
+            return !double.IsInfinity(time);
+        }
+        // A line stamp can start the first word. An empty tag at the end can give the last word's end.
+        // Use the line timestamp alone if the embedded tags do not identify each word's start.
+        static double[] WordTimes(string tagged,double start,out double[] wordEnds,out double? end)
+        {
+            wordEnds=null;end=null;
+            var tags=WordStamp.Matches(tagged);
             if(tags.Count==0)return null;
-            var times=new List<double>();
-            for(int i=0;i<tags.Count;i++)
+            // Map tags to the character offsets of actual words. A syllable
+            // marker inside a word extends that word, never creates a new one.
+            var words=Regex.Matches(WordStamp.Replace(tagged,""),@"\S+");
+            if(words.Count==0)return null;
+            var times=new double[words.Count];var ends=new double[words.Count];
+            int removed=0,count=0;
+            double at=start;
+            foreach(Match tag in tags)
             {
-                double minutes,seconds;
-                if(!double.TryParse(tags[i].Groups[1].Value,NumberStyles.Float,Invariant,out minutes)||!double.TryParse(tags[i].Groups[2].Value.Replace(':','.'),NumberStyles.Float,Invariant,out seconds))return null;
-                double at=minutes*60+seconds;
-                int from=tags[i].Index+tags[i].Length,to=i+1<tags.Count?tags[i+1].Index:tagged.Length;
-                var said=Words(tagged.Substring(from,to-from));
-                if(said.Length==0)continue;
-                double next=at+.4*said.Length;
-                if(i+1<tags.Count){double m2,s2;if(double.TryParse(tags[i+1].Groups[1].Value,NumberStyles.Float,Invariant,out m2)&&double.TryParse(tags[i+1].Groups[2].Value.Replace(':','.'),NumberStyles.Float,Invariant,out s2))next=m2*60+s2;}
-                for(int k=0;k<said.Length;k++)times.Add(at+(next-at)*k/said.Length);
+                double next;
+                if(!TryStamp(tag,out next)||next<at)return null;
+                int position=tag.Index-removed;
+                removed+=tag.Length;
+                while(count<words.Count&&words[count].Index<position)
+                {
+                    if(count>0&&at<=times[count-1])return null;
+                    times[count]=at;ends[count]=at;count++;
+                }
+                if(count>0&&ends[count-1]==times[count-1]&&position>=words[count-1].Index+words[count-1].Length)
+                    ends[count-1]=next;
+                at=next;
             }
-            return times.Count==Words(text).Length?times.ToArray():null;
+            if(count<words.Count)
+            {
+                if(count+1!=words.Count||(count>0&&at<=times[count-1]))return null;
+                times[count]=ends[count]=at;count++;
+            }
+            int from=tags[tags.Count-1].Index+tags[tags.Count-1].Length;
+            wordEnds=ends;
+            if(string.IsNullOrWhiteSpace(tagged.Substring(from))&&ends[count-1]>times[count-1])end=ends[count-1];
+            return times;
         }
         // The words of a line, split at any kind of space (the same way the line lights them).
         internal static string[] Words(string text)
@@ -166,7 +238,7 @@ namespace Lucent
                 double gap=0;
                 try{gap=duration>1&&length!=null?Math.Abs(Convert.ToDouble(length,Invariant)-duration):0;}catch(Exception){}
                 if(duration>1&&gap>8)continue;
-                double score=gap+(result.Synced?0:1000);
+                double score=gap+(result.Synced?0:1000)-(result.Lines.Any(l=>l.Words!=null)?.15:0);
                 if(score<bestScore){best=result;bestScore=score;}
             }
             return best;
@@ -201,20 +273,24 @@ namespace Lucent
             get
             {
                 if(ForceRate>0)return ForceRate;
-                try
-                {
-                    var source=PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource;
-                    if(source==null)return rate;
-                    var monitor=MonitorFromWindow(source.Handle,2);
-                    if(monitor==rateMonitor)return rate;
-                    rateMonitor=monitor;
-                    var info=new MonitorInfo {Size=System.Runtime.InteropServices.Marshal.SizeOf(typeof(MonitorInfo))};
-                    var mode=GetMonitorInfo(monitor,ref info)?ResolutionSwitcher.DisplayService.GetCurrentMode(info.Device):null;
-                    rate=mode==null?60:Math.Max(30,Math.Min(500,mode.Frequency));
-                }
-                catch(Exception){}
+                RefreshRate();
                 return rate;
             }
+        }
+        void RefreshRate()
+        {
+            try
+            {
+                var source=PresentationSource.FromVisual(this) as System.Windows.Interop.HwndSource;
+                if(source==null)return;
+                var monitor=MonitorFromWindow(source.Handle,2);
+                if(monitor==rateMonitor)return;
+                rateMonitor=monitor;
+                var info=new MonitorInfo {Size=System.Runtime.InteropServices.Marshal.SizeOf(typeof(MonitorInfo))};
+                var mode=GetMonitorInfo(monitor,ref info)?ResolutionSwitcher.DisplayService.GetCurrentMode(info.Device):null;
+                rate=mode==null?60:Math.Max(30,Math.Min(500,mode.Frequency));
+            }
+            catch(Exception){}
         }
         void Fade(UIElement item,double to,int milliseconds)
         {
@@ -236,10 +312,8 @@ namespace Lucent
         internal double ScrollOffset {get{return scroll.Y;}}
         internal IList<Border> Items {get{return items;}}
         internal const double Dim=.38,UpNext=1;
-        // Whether the line being sung lights word by word (a setting, on unless switched off).
+        // Whether to show word timing when the lyrics provide it.
         internal static Func<bool> WordByWord=()=>true;
-        // When each word of each line starts and ends, in seconds.
-        double[][] wordFrom=new double[0][],wordTo=new double[0][];
         // The size of a line in pixels, and whether lines are centered. The big player keeps 30 and left; the mini player lets the user choose.
         double lineSize=30;bool centered;
         internal double LineSize {get{return lineSize;}}
@@ -255,8 +329,11 @@ namespace Lucent
             }
             if(lines.Count==0)return;
             // The notes of the pauses follow the new size.
-            if(synced&&wordFrom.Length==lines.Count)MakeInterludes();
-            list.UpdateLayout();Follow(false);
+            if(synced)MakeInterludes();
+            list.UpdateLayout();
+            Step(displayedSeconds);
+            RefreshBlur();
+            Follow(false);
         }
 
         public LyricsView()
@@ -301,7 +378,8 @@ namespace Lucent
             Follow(false);
         }
         // The window has its final size: the lines are laid out once.
-        internal void Thaw(){Frozen=false;Refit();}        internal void ShowMessage(string text)
+        internal void Thaw(){Frozen=false;Refit();}
+        internal void ShowMessage(string text)
         {
             Reset();
             note.Text=text;
@@ -309,7 +387,12 @@ namespace Lucent
         }
         // Moves to the place in the song at once, without the gliding scroll: for lyrics that were kept or built while hidden and are about to be shown,
         // which otherwise scrolled all the way from where they were while they faded in.
-        internal void Settle(double seconds){Update(seconds);Follow(false);}
+        internal void Settle(double seconds,bool playing=false)
+        {
+            moving=false;
+            Update(seconds,playing);
+            Follow(false);
+        }
         internal void Clear()
         {
             Reset();
@@ -319,8 +402,9 @@ namespace Lucent
         {
             lines=new List<LyricLine>();items.Clear();list.Children.Clear();
             interludes.Clear();activeInterlude=null;glideItems.Clear();
-            wordFrom=new double[0][];wordTo=new double[0][];
             synced=false;active=-1;manual=0;
+            moving=false;heardAt=heardSeconds=displayedSeconds=0;
+            StopListening();
             glideOn=false;scroll.BeginAnimation(TranslateTransform.YProperty,null);scroll.Y=0;
         }
         internal void SetLyrics(LyricsResult result)
@@ -345,8 +429,13 @@ namespace Lucent
             }
             // Before the first line is sung (the start of a song, or after a seek back) the first line is the one coming up: it is shown at full strength,
             // with none of its words lit yet (lit whole, it emptied out and filled again the moment it started).
-            if(synced&&items.Count>0){items[0].Opacity=UpNext;if(WordByWord())((SungLine)items[0].Child).Light(-1,0);}
-            if(synced){TimeWords();RefreshBlur();}
+            if(synced)
+            {
+                items[0].Opacity=UpNext;
+                LightWords(0);
+                MakeInterludes();
+                RefreshBlur();
+            }
             // (While the view is hidden its width is 0: giving the list that width left every line squeezed to nothing when the view came back.)
             if(ActualWidth>0)list.Width=ActualWidth;
             UpdateLayout();
@@ -355,86 +444,6 @@ namespace Lucent
         // (Lines start hidden and keep their room; Follow shows the ones around the place the view rests, so only those are drawn.)
         // Whether a line is shown fully lit: the one being sung, or, before the song reaches the first line, the first one.
         bool Lit(int index){return index>=0&&activeInterlude==null&&(index==active||(active<0&&index==0));}
-        // When each word is sung. Lyrics that time their words say so; most time only their lines, and then the words of a line share the time it takes
-        // to sing it, each by its length. That time is the gap to the next line, but no longer than the words take at an easy pace, so a line before
-        // a long pause is lit by the time its words end instead of creeping through the pause.
-        // How many syllables a word has, near enough: its groups of vowels (a silent e at the end not counted). Words without Latin vowels count by length.
-        internal static int Syllables(string word)
-        {
-            string w=(word??"").ToLowerInvariant();
-            int groups=0;bool inVowel=false,anyLetter=false;
-            foreach(char c in w)
-            {
-                if(char.IsLetter(c))anyLetter=true;
-                bool vowel="aeiouyàáâäèéêëìíîïòóôöùúûüýěů".IndexOf(c)>=0;
-                if(vowel&&!inVowel)groups++;
-                inVowel=vowel;
-            }
-            if(groups>1&&w.EndsWith("e")&&!w.EndsWith("le")&&!w.EndsWith("ee"))groups--;
-            if(groups==0)return anyLetter?Math.Max(1,w.Length/3):1;
-            return groups;
-        }
-        // How long a word tends to be held compared with its syllables.
-        internal static double Held(string word)
-        {
-            string w=System.Text.RegularExpressions.Regex.Replace((word??"").ToLowerInvariant(),@"[^a-z]","");
-            if(System.Text.RegularExpressions.Regex.IsMatch(w,@"^(o+h+|a+h+|oo+|aa+|w+o+a+h*|w+h+o+a+|m+|mm+h*|uh+|ee+)$"))return 3;
-            if(System.Text.RegularExpressions.Regex.IsMatch(w,@"^(ya+h*|yea+h*|ye+|ay+e*|he+y+|yo+|na+h*|la+)$"))return 1.6;
-            return 1;
-        }
-        // When each word is sung. Lyrics that time their words say so. Most time only their lines: then the song's own pace is worked out from the lines
-        // that follow each other closely (how long a syllable takes in this song: a fast rap and a slow ballad differ by three times), each line takes as
-        // long as its syllables at that pace (never past the next line), and its words share that time by their syllables.
-        void TimeWords()
-        {
-            wordFrom=new double[lines.Count][];wordTo=new double[lines.Count][];
-            var paces=new List<double>();
-            for(int i=0;i+1<lines.Count;i++)
-            {
-                int syllables=LyricsService.Words(lines[i].Text).Sum(w=>Syllables(w));
-                double gap=lines[i+1].Time-lines[i].Time;
-                if(syllables>=3&&gap>.4&&gap<6)paces.Add(gap/syllables);
-            }
-            paces.Sort();
-            // A low share of the gaps: a gap holds the singing and often a breath after it.
-            double pace=paces.Count>=3?paces[(int)(paces.Count*.3)]:.22;
-            pace=Math.Max(.09,Math.Min(.45,pace));
-            for(int i=0;i<lines.Count;i++)
-            {
-                var words=LyricsService.Words(lines[i].Text);
-                int count=words.Length;
-                double start=lines[i].Time,next=i+1<lines.Count?lines[i+1].Time:start+8;
-                var from=new double[count];var to=new double[count];
-                if(lines[i].Words!=null&&lines[i].Words.Length==count)
-                {
-                    for(int k=0;k<count;k++){from[k]=lines[i].Words[k];to[k]=k+1<count?lines[i].Words[k+1]:Math.Min(next,from[k]+Math.Max(.3,Syllables(words[k])*pace*1.4));}
-                }
-                else if(count>0)
-                {
-                    // Sounds that are held ("ooh", "oh", "woah", "mm") get three times the room, "ya", "yeah", "ay" half again as much.
-                    var weights=words.Select(w=>(Syllables(w)+.3)*Held(w)).ToArray();
-                    double total=weights.Sum(),done=0;
-                    int syllables=words.Sum(w=>Syllables(w));
-                    double natural=weights.Sum()*pace+.12;
-                    // A short line is often drawn out into the pause after it ("ooh, ya" sung as "oooooh ya"): the fewer its syllables, the more of the
-                    // pause it takes. A long line keeps close to its own pace.
-                    double room=Math.Max(0,next-start-.08-natural);
-                    // (Not into a real pause: that is where the note of the pause goes.)
-                    bool pauseAfter=next-start-natural-.35>=PauseLong;
-                    double stretch=pauseAfter?0:syllables<=3?.75:syllables<=6?.4:.12;
-                    double span=Math.Max(.3,Math.Min(next-start-.08,natural+Math.Min(4,room*stretch)));
-                    for(int k=0;k<count;k++)
-                    {
-                        from[k]=start+span*done/total;
-                        done+=weights[k];
-                        to[k]=start+span*done/total;
-                    }
-                }
-                wordFrom[i]=from;wordTo[i]=to;
-            }
-            MakeInterludes();
-        }
-
         // ---- The pauses: where nothing is sung for a while (an intro, a solo), a music note stands in the list like a line and fills up as the next line nears.
         sealed class Interlude {public Border Item;public double Start,End;public int After;public RectangleGeometry Fill;public double Height;public System.Windows.Media.Effects.DropShadowEffect Glow;}
         readonly List<Interlude> interludes=new List<Interlude>();
@@ -464,8 +473,8 @@ namespace Lucent
             if(!synced||lines.Count==0)return;
             for(int i=-1;i<lines.Count-1;i++)
             {
-                double ended=i<0?0:(wordTo[i].Length>0?wordTo[i][wordTo[i].Length-1]:lines[i].Time+1);
-                double start=i<0?.5:ended+.35,end=lines[i+1].Time;
+                if(i>=0&&!lines[i].End.HasValue)continue;
+                double start=i<0?.5:lines[i].End.Value,end=lines[i+1].Time;
                 if(end-start<PauseLong)continue;
                 double side=lineSize*1.4;
                 var dim=new System.Windows.Shapes.Path {Data=NoteShape,Fill=new SolidColorBrush(Color.FromArgb(80,255,255,255)),Stretch=Stretch.Uniform,Width=side,Height=side};
@@ -486,19 +495,22 @@ namespace Lucent
         }
         Interlude PauseAt(double seconds)
         {
-            foreach(var pause in interludes)if(seconds>=pause.Start&&seconds<pause.End-.25)return pause;
+            foreach(var pause in interludes)if(seconds>=pause.Start&&seconds<pause.End)return pause;
             return null;
         }
         // Lights the words of the line being sung up to this moment.
         void LightWords(double seconds)
         {
-            if(active<0||active>=items.Count||active>=wordFrom.Length)return;
-            var line=(SungLine)items[active].Child;
-            if(!WordByWord()){line.LightAll();return;}
-            var from=wordFrom[active];var to=wordTo[active];
-            if(from.Length==0||from.Length!=line.WordCount){line.LightAll();return;}
+            int current=Math.Max(0,active);
+            var line=(SungLine)items[current].Child;
+            var from=lines[current].Words;var to=lines[current].WordEnds;
+            if(!WordByWord()||from==null||to==null||from.Length==0||from.Length!=line.WordCount||to.Length!=from.Length)
+            {
+                line.LightAll();
+                return;
+            }
             int word=-1;double part=0;
-            for(int k=0;k<from.Length;k++)
+            for(int k=0;active>=0&&k<from.Length;k++)
             {
                 if(seconds<from[k])break;
                 word=k;part=to[k]>from[k]?(seconds-from[k])/(to[k]-from[k]):1;
@@ -507,31 +519,31 @@ namespace Lucent
             else if(word>=0&&part>=1){word++;part=0;}
             line.Light(word,part);
         }
-        // The players tell the time of the song about fifteen times a second (more would redraw them too often). Between those, the lyrics carry the time
-        // on themselves at every refresh, so the words light and the lines change smoothly. When the players stop telling (paused, closed), this stops too.
-        // Everything moves at the refreshes of the screen the lyrics are on (see ScreenBeat): the time is carried on, the words light, and a glide takes its step.
-        double heardSeconds,heardAt,litSeconds;bool moving;
+        // The players sample their playback clock about fifteen times a second. Only interpolate between fresh samples during playback.
+        double heardSeconds,heardAt,displayedSeconds;bool moving;
         ScreenBeat beat;object beatToken;bool framing;
-        // The time is carried on only while the song moves: paused, the players keep telling the same moment, and carrying it on from there made the
-        // words run ahead a third of a second and snap back, over and over.
-        // (Only a little past the last word from the players, who tell 15 times a second: at a pause the words can't run on past where it stopped.)
-        bool Hearing {get{return moving&&synced&&lines.Count>0&&ScreenBeat.Now-heardAt<=.2;}}
-        internal void Update(double seconds)
+        const double SampleWindow=.32;
+        internal void Update(double seconds,bool playing=false)
         {
-            double now=ScreenBeat.Now,elapsed=now-heardAt,advance=seconds-heardSeconds;
-            // Moving when the song went on about as far as the time that passed. A jump (a seek) or the first word after a while waits for the next one to tell.
-            moving=elapsed<2&&advance>.001&&advance>elapsed*.4&&advance<elapsed*2.5+.05;
+            if(!synced||lines.Count==0||double.IsNaN(seconds)||double.IsInfinity(seconds))return;
+            double now=ScreenBeat.Now;
+            // While playing, ignore a small correction behind the extrapolated frame. Pauses and backwards seeks take effect immediately.
+            if(playing&&moving&&seconds>=heardSeconds&&displayedSeconds-seconds<=.04)
+                displayedSeconds=Math.Max(seconds,displayedSeconds);
+            else displayedSeconds=seconds;
+            moving=playing;
             heardSeconds=seconds;heardAt=now;
-            Step(seconds);
-            if(IsVisible)Listen();
+            Step(displayedSeconds);
+            if(IsVisible&&(moving||glideOn))Listen();
+            else StopListening();
         }
         // Starts following the beat of this view's screen (or WPF's own frames where that screen's refresh can't be waited for).
         void Listen()
         {
-            Rate.ToString();   // finds the screen this view is on
+            if(ForceRate<=0)RefreshRate();
             var wanted=rateMonitor==IntPtr.Zero?null:ScreenBeat.For(rateMonitor);
             if(wanted!=null&&!wanted.Works)wanted=null;
-            if(beatToken!=null&&ReferenceEquals(wanted,beat))return;
+            if((beatToken!=null&&ReferenceEquals(wanted,beat))||(wanted==null&&framing))return;
             StopListening();
             if(wanted!=null){beat=wanted;beatToken=wanted.Listen(OnBeat,Dispatcher);}
             else if(!framing){framing=true;CompositionTarget.Rendering+=OnFrame;}
@@ -541,11 +553,10 @@ namespace Lucent
             if(beatToken!=null){beat.Stop(beatToken);beatToken=null;beat=null;}
             if(framing){framing=false;CompositionTarget.Rendering-=OnFrame;}
         }
-        // A refresh of the screen: what is shown at the next one is set now.
         void OnBeat(double stamp)
         {
             if(beat!=null&&!beat.Works){StopListening();if(IsVisible)Listen();return;}
-            Tick(stamp+(beat==null?1/60.0:beat.Period));
+            Tick(ScreenBeat.Now);
         }
         void OnFrame(object sender,EventArgs e)
         {
@@ -558,8 +569,12 @@ namespace Lucent
         void Tick(double shown)
         {
             if(!IsVisible){StopGlide(true);StopListening();return;}
-            bool hearing=Hearing;
-            if(hearing)Step(heardSeconds+Math.Min(.15,shown-heardAt));
+            bool hearing=moving&&shown-heardAt<=SampleWindow;
+            if(hearing)
+            {
+                displayedSeconds=Math.Max(displayedSeconds,heardSeconds+Math.Max(0,shown-heardAt));
+                Step(displayedSeconds);
+            }
             bool gliding=GlideStep(shown);
             if(!hearing&&!gliding)StopListening();
         }
@@ -599,73 +614,55 @@ namespace Lucent
             if(move==null||move.IsFrozen){move=new TranslateTransform();child.RenderTransform=move;}
             return move;
         }
-        // The line being sung at this moment. A little early, so a line is lit as its first word starts.
         void Step(double seconds)
         {
             if(!synced||lines.Count==0)return;
             int index=-1,low=0,high=lines.Count-1;
-            while(low<=high){int mid=(low+high)/2;if(lines[mid].Time<=seconds+.25){index=mid;low=mid+1;}else high=mid-1;}
-            // A long pause: the line before it rests and the note in its place takes the light, filling up as the next line nears.
+            while(low<=high){int mid=(low+high)/2;if(lines[mid].Time<=seconds){index=mid;low=mid+1;}else high=mid-1;}
             var pause=PauseAt(seconds);
-            if(!ReferenceEquals(pause,activeInterlude))
+            bool performance=BigPlayerView.PerformanceMode();
+            if(index!=active||!ReferenceEquals(pause,activeInterlude))
             {
-                var was=activeInterlude;activeInterlude=pause;
-                // A pause that is over: its note dims, empty again and without its glow.
-                if(was!=null){Fade(was.Item,Dim,320);was.Fill.Rect=new Rect(0,was.Height,was.Height,0);was.Glow.Opacity=0;}
-                if(pause!=null)
+                int before=Math.Max(0,active),after=Math.Max(0,index);
+                var previousPause=activeInterlude;
+                active=index;activeInterlude=pause;manual=0;
+                if(previousPause!=null&&previousPause!=pause)
                 {
-                    if(active>=0&&active<items.Count){((SungLine)items[active].Child).LightAll();Glow(active,false);Fade(items[active],Dim,320);}
-                    else if(items.Count>0)Fade(items[0],Dim,320);
-                    Fade(pause.Item,1,320);
-                    Follow(true,GlideMs);
+                    Fade(previousPause.Item,Dim,320);
+                    previousPause.Fill.Rect=new Rect(0,previousPause.Height,previousPause.Height,0);
+                    previousPause.Glow.Opacity=0;
                 }
-                else if(index==active)
+                if(previousPause==null&&(pause!=null||before!=after))
                 {
-                    // Back out of a pause without a new line (a seek): the line lights again.
-                    if(active>=0){Fade(items[active],1,260);Glow(active,true);}else if(items.Count>0)Fade(items[0],UpNext,260);
-                    Follow(true,GlideMs);
+                    var oldLine=(SungLine)items[before].Child;
+                    oldLine.SetGlow(false);oldLine.LightAll();
+                    Fade(items[before],Dim,260);
                 }
+                if(pause==null)Fade(items[after],1,260);
+                else if(previousPause!=pause)Fade(pause.Item,1,320);
+                RefreshBlur();
+                Follow(Math.Abs(after-before)<=3,GlideMs);
             }
+            else if(performance!=blurPerformance)RefreshBlur();
             if(pause!=null)
             {
-                double p=Math.Max(0,Math.Min(1,(seconds-pause.Start)/Math.Max(.1,pause.End-.25-pause.Start)));
+                double p=Math.Max(0,Math.Min(1,(seconds-pause.Start)/(pause.End-pause.Start)));
                 pause.Fill.Rect=new Rect(0,pause.Height*(1-p),pause.Height,pause.Height*p);
-                if(!BigPlayerView.PerformanceMode()){pause.Glow.Opacity=.15+.8*p*p;pause.Glow.BlurRadius=6+pause.Height*.6*p;}
+                pause.Glow.Opacity=performance?0:.15+.8*p*p;
+                if(!performance&&pause.Glow.BlurRadius!=10)pause.Glow.BlurRadius=10;
+                return;
             }
-            if(index==active)
-            {
-                if(pause!=null)return;
-                // The lit words never go back by a hair: at a pause the player learns the exact moment a little late, and stepping back to it looked like a glitch.
-                // (A real jump back, a seek, is more than half a second.)
-                if(seconds<litSeconds&&litSeconds-seconds<.5)return;
-                litSeconds=seconds;
-                LightWords(seconds+.1);return;
-            }
-            litSeconds=seconds;
-            int before=active;
-            active=index;
-            manual=0;
-            if(before>=0&&before<items.Count){((SungLine)items[before].Child).LightAll();Glow(before,false);}
-            if(pause!=null){Follow(true,GlideMs);return;}
-            LightWords(seconds+.1);
-            if(before>=0&&before<items.Count)Fade(items[before],Dim,260);
-            if(active>=0){Fade(items[active],1,260);Glow(active,true);}
-            else if(items.Count>0){Fade(items[0],UpNext,260);if(WordByWord())((SungLine)items[0].Child).Light(-1,0);RefreshBlur();}
-            Follow(true,GlideMs);
-        }
-        // The line being sung has a soft glow around its sung letters (left out in Performance mode).
-        void Glow(int index,bool on)
-        {
-            if(index<0||index>=items.Count)return;
-            ((SungLine)items[index].Child).SetGlow(on&&!BigPlayerView.PerformanceMode());
-            RefreshBlur();
+            LightWords(seconds);
+            ((SungLine)items[Math.Max(0,active)].Child).SetGlow(active>=0&&!performance);
         }
         // The lines around the one being sung (or the note of a pause) are softly blurred, more the further away; the one in focus is sharp.
+        bool blurPerformance;
         void RefreshBlur()
         {
             if(!synced||items.Count==0)return;
             // While you scroll through the lyrics yourself everything is sharp, so you can read it; the blur comes back with the next line.
-            bool off=BigPlayerView.PerformanceMode()||Math.Abs(manual)>.5;
+            blurPerformance=BigPlayerView.PerformanceMode();
+            bool off=blurPerformance||Math.Abs(manual)>.5;
             double focus=activeInterlude!=null?activeInterlude.After+.5:Math.Max(0,active);
             double unit=Math.Max(1,lineSize/22);
             for(int i=0;i<items.Count;i++)
@@ -780,16 +777,17 @@ namespace Lucent
         // The window that scales its contents (the mini player) keeps the pictures at twice the detail all the time, so they stay sharp when it is
         // enlarged. (It used to turn the pictures off and draw every line again at each frame, which made the mini player lag.)
         public static readonly DependencyProperty CrispProperty=SmoothText.CrispProperty.AddOwner(typeof(SungLine),new FrameworkPropertyMetadata(false,FrameworkPropertyMetadataOptions.Inherits,(d,e)=>((SungLine)d).Recache()));
-        // face holds everything: the dim text, and the holder that shows the bright text (with its glow) up to what has been sung.
+        // The highlight is clipped before the surrounding glow is applied.
         readonly ContainerVisual face=new ContainerVisual();
-        readonly DrawingVisual dim=new DrawingVisual(),bright=new DrawingVisual(),aura=new DrawingVisual();
-        readonly ContainerVisual holder=new ContainerVisual();
+        readonly DrawingVisual dim=new DrawingVisual(),bright=new DrawingVisual();
+        readonly ContainerVisual holder=new ContainerVisual(),glowLayer=new ContainerVisual();
         bool moving;double blur;
         System.Windows.Media.Effects.BlurEffect blurEffect;
+        System.Windows.Media.Effects.DropShadowEffect glowEffect;
         string text=" ";double fontSize=30;TextAlignment alignment=TextAlignment.Left;
         FormattedText laid;string laidKey;
         int[] wordStart=new int[0],wordLength=new int[0];
-        // Each word's box (a little larger than its letters), measured once per layout.
+        // Each word's box, measured once per layout.
         Rect[] boxes;
         int litWord=-2;double litPart=-1,litEdge=-1;
         // The part of the word being sung: one rectangle whose right side follows the song.
@@ -798,9 +796,8 @@ namespace Lucent
         public SungLine()
         {
             AddVisualChild(face);
-            face.Children.Add(dim);face.Children.Add(holder);
-            holder.Children.Add(aura);holder.Children.Add(bright);
-            aura.Opacity=0;
+            face.Children.Add(dim);face.Children.Add(glowLayer);
+            glowLayer.Children.Add(holder);holder.Children.Add(bright);
             Recache();
             dim.Opacity=0;
             IsVisibleChanged+=(s,e)=>{if((bool)e.NewValue&&laidKey==null)InvalidateVisual();};
@@ -808,7 +805,7 @@ namespace Lucent
         void Recache()
         {
             var cache=moving||(bool)GetValue(CrispProperty)?Fine:Sharp;
-            dim.CacheMode=cache;bright.CacheMode=cache;aura.CacheMode=cache;
+            dim.CacheMode=cache;bright.CacheMode=cache;
             // A blurred line is kept as one picture with its blur, so gliding it costs nothing. (There are only two levels of blur, so a line change
             // makes only the few lines that change level again.)
             face.CacheMode=blur>0?((bool)GetValue(CrispProperty)?Fine:Sharp):null;
@@ -832,8 +829,24 @@ namespace Lucent
             }
             Recache();
         }
-        // A soft glow around the letters already sung (only the line being sung has it).
-        internal void SetGlow(bool on){aura.Opacity=on?1:0;}
+        internal void SetGlow(bool on)
+        {
+            if(on)
+            {
+                if(glowEffect==null)glowEffect=new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    Color=Colors.White,ShadowDepth=0,Opacity=.32,BlurRadius=Math.Max(4,fontSize*.22),
+                    RenderingBias=System.Windows.Media.Effects.RenderingBias.Performance
+                };
+                if(glowLayer.Effect!=glowEffect)
+                {
+                    glowLayer.Effect=glowEffect;
+                    if(!Design.Instant)glowEffect.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty,
+                        PlayerBar.Smooth(new DoubleAnimation(0,.32,TimeSpan.FromMilliseconds(150)){FillBehavior=FillBehavior.Stop}));
+                }
+            }
+            else if(glowLayer.Effect!=null)glowLayer.Effect=null;
+        }
         public string Text
         {
             get{return text;}
@@ -853,7 +866,17 @@ namespace Lucent
             }
         }
         internal int WordCount {get{return wordStart.Length;}}
-        public double FontSize {get{return fontSize;}set{fontSize=value;laidKey=null;InvalidateMeasure();InvalidateVisual();}}
+        public double FontSize
+        {
+            get{return fontSize;}
+            set
+            {
+                if(value==fontSize)return;
+                fontSize=value;laidKey=null;
+                if(glowEffect!=null)glowEffect.BlurRadius=Math.Max(4,fontSize*.28);
+                InvalidateMeasure();InvalidateVisual();
+            }
+        }
         public TextAlignment TextAlignment {get{return alignment;}set{alignment=value;laidKey=null;InvalidateVisual();}}
         FormattedText Format(double width)
         {
@@ -881,10 +904,6 @@ namespace Lucent
             // Outlines alone read lighter than other apps' text on dark; a hairline restores the weight.
             using(var draw=dim.RenderOpen())draw.DrawGeometry(DimInk,new Pen(DimInk,.2),outline);
             using(var draw=bright.RenderOpen())draw.DrawGeometry(Brushes.White,new Pen(Brushes.White,.2),outline);
-            // The glow: the letters' outlines drawn wide and faint a few times, so it hugs each letter instead of lighting a box around the line.
-            using(var draw=aura.RenderOpen())
-                foreach(var ring in new[]{new[]{fontSize*.26,7},new[]{fontSize*.16,12},new[]{fontSize*.08,22}})
-                    draw.DrawGeometry(null,new Pen(new SolidColorBrush(Color.FromArgb((byte)ring[1],255,255,255)),ring[0]){LineJoin=PenLineJoin.Round},outline);
             laidKey=key;
             boxes=null;
             int word=litWord;double part=litPart;litWord=-2;
@@ -898,9 +917,9 @@ namespace Lucent
             {
                 var shape=laid.BuildHighlightGeometry(new Point(),wordStart[k],wordLength[k]);
                 var box=shape==null?Rect.Empty:shape.Bounds;
-                // Larger all round, so a letter that reaches past its box (a bold f, a j) and the glow around the letters are not cut.
-                double pad=Math.Max(4,fontSize*.16);
-                boxes[k]=box.IsEmpty?new Rect():new Rect(box.Left-pad,box.Top-pad,box.Width+pad*2,box.Height+pad*2);
+                // Allow a little horizontal overhang for bold glyphs without highlighting the row above or below a wrapped word.
+                double pad=Math.Max(1,fontSize*.035);
+                boxes[k]=box.IsEmpty?new Rect():new Rect(box.Left-pad,box.Top,box.Width+pad*2,box.Height);
             }
         }
         // The whole line in full light (it is not being sung).
@@ -925,9 +944,8 @@ namespace Lucent
             litPart=part;
             // The edge moves only when it moves on screen (by a quarter of a pixel or more).
             var box=word>=0&&word<boxes.Length?boxes[word]:new Rect();
-            double inset=Math.Max(4,fontSize*.16);
-            double width=word<0?0:part<=0?0:part>=1?box.Width:inset+(box.Width-inset*2)*part;
-            if(Math.Abs(width-litEdge)<.25)return;
+            double width=word<0?0:box.Width*part;
+            if(width==litEdge||(part>0&&part<1&&Math.Abs(width-litEdge)<.25))return;
             litEdge=width;
             edge.Rect=new Rect(box.Left,box.Top,Math.Max(0,width),box.Height);
         }

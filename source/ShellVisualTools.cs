@@ -22,107 +22,79 @@ using System.Windows.Media.Imaging;
 
 namespace Lucent
 {
-    // The Visual tools page: Night Vision and zoom, behind the game-rules notice.
+    // The Visual tools page.
     internal sealed partial class Shell
     {
         FrameworkElement DarkPage()
         {
-            var stack=Page(TabTitle("Visual tools"),"Tools that help you see more in a game. Each one is separate and off until you switch it on.");
-            var warning=Section("Game rules may prohibit these tools","Dark-scene enhancement, zoom, color highlights and the sound radar can create an advantage. No anti-cheat or ban-safety guarantee is made. Keep these off where prohibited.");
-            stack.Children.Add(warning);
-            // A warning sign before the notice's title.
-            var notice=warning.Content.Children[0] as FrameworkElement;
-            if(notice!=null)
-            {
-                warning.Content.Children.RemoveAt(0);
-                // The title's own spacing moves to the row, so the sign is centered on the words themselves (and lifted a touch to their capital letters).
-                var heading=new StackPanel {Orientation=Orientation.Horizontal,Margin=notice.Margin};
-                notice.Margin=new Thickness(0);
-                var sign=Design.Icon("Warning",20);sign.Margin=new Thickness(0,0,9,0);sign.VerticalAlignment=VerticalAlignment.Center;sign.RenderTransform=new TranslateTransform(0,-1.5);
-                notice.VerticalAlignment=VerticalAlignment.Center;
-                heading.Children.Add(sign);heading.Children.Add(notice);
-                warning.Content.Children.Insert(0,heading);
-            }
-            warning.Children.Add(Toggle("I have reviewed the rules for my game",preferences.RiskAccepted,v=>
-            {
-                preferences.RiskAccepted=v;
-                if(!v)
-                {
-                    current.DarkEnabled=false;
-                    darkBoostToggle.IsChecked=false;
-                    zoomed=false;
-                    if(activeProfile=="Desktop")preferences.Desktop=current.Copy();
-                    UpdateEffects();
-                }
-                SaveSoon();
-            }));
-            // Zoom and the radar on the left, the two ways of seeing in the dark on the right.
-            var left=new StackPanel();
-            var right=new StackPanel();
-            stack.Children.Add(ResponsiveColumns(left,right,1.1));
-
-            // ---- Zoom: how it starts (Hold or Toggle, and one bind), how it is sharpened, and a safe way to try it. The mouse wheel sets how far.
+            var stack=new StackPanel {Margin=new Thickness(0,16,0,5)};
             var zoom=Section("Zoom","");
-            left.Children.Add(zoom);
-            var modeRow=new WrapPanel();
+            zoom.Children.RemoveAt(0);
+            zoomToggle=Toggle("Enable Zoom",preferences.ZoomShortcutEnabled,SetZoomShortcutEnabled);
+            zoomToggle.ContentTemplate=VisionTitle("Zoom");
+            zoomToggle.Margin=new Thickness(0,0,0,6);
+            zoom.Children.Add(zoomToggle);
+            var modeRow=new UniformGrid {Rows=1,Margin=new Thickness(0,0,-6,0)};
             foreach(string name in new[]{"Hold","Toggle"})
             {
                 string chosen=name;
                 var chip=Action(name,()=>SetZoomMode(chosen=="Hold"));
-                chip.Tag=name;chip.Padding=new Thickness(22,8,22,8);chip.FontSize=13;chip.MinHeight=0;chip.Margin=new Thickness(0,0,6,6);
-                StyleChoice(chip,name==(preferences.HoldMouse5Zoom?"Hold":"Toggle"));
+                SetupVisionOption(chip,name,name==(preferences.HoldMouse5Zoom?"Hold":"Toggle"));
                 zoomModeChoices.Add(chip);
                 modeRow.Children.Add(chip);
             }
             zoom.Children.Add(modeRow);
-            AddZoomBind(zoom,"Zoom bind");
-            var how=Text("A key or a mouse button. Esc turns zoom off.",12);
-            how.Foreground=Muted;
+            var how=Text("Use your shortcut to zoom. Scroll to adjust from 1.1× to 4×.",13);
+            how.Foreground=Muted;how.Margin=new Thickness(0,9,0,0);
             zoom.Children.Add(how);
-            zoom.Children.Add(Step("Sharpening"));
-            zoom.Children.Add(Choices(new[]{"Adaptive","Manual","Off"},()=>current.ZoomSharp,chosen=>current.ZoomSharp=chosen,zoomSharpChoices));
-            zoomManualBox=new StackPanel {Visibility=current.ZoomSharp=="Manual"?Visibility.Visible:Visibility.Collapsed};
-            AddSlider(zoomManualBox,"Sharpness",0,100,current.ZoomSharpness,v=>current.ZoomSharpness=v,"%");
-            zoom.Children.Add(zoomManualBox);
-            var tryRow=new WrapPanel {Margin=new Thickness(0,14,0,0)};
-            tryRow.Children.Add(Action("Try zoom for 5 seconds",TryZoom));
-            zoom.Children.Add(tryRow);
-            var tryNote=Text("How far it zooms and how it is sharpened are saved with the look in use, so a game profile can have its own.",12);
-            tryNote.Foreground=Muted;
-            zoom.Children.Add(tryNote);
-            // ---- Sound radar
-            var radarBox=Section("Sound radar","Shows where loud sounds come from. It only reads how loud each speaker is.");
-            left.Children.Add(radarBox);
+            var gamesOnly=Toggle("Only zoom in games",preferences.ZoomGamesOnly,on=>
+            {
+                preferences.ZoomGamesOnly=on;
+                if(on&&preferences.ZoomBind!=0)ScanGames(false);
+                if(zoomed){zoomHoldActive=false;zoomed=false;UpdateEffects();}
+                SaveSoon();
+            });
+            gamesOnly.Margin=new Thickness(0,14,0,12);
+            zoom.Children.Add(gamesOnly);
+            var zoomShortcut=new StackPanel();
+            AddZoomBind(zoomShortcut,"Zoom bind");
+            var bindLine=(DockPanel)zoomShortcut.Children[0];
+            var bindTitle=(TextBlock)bindLine.Children[1];bindTitle.Text="Zoom shortcut";bindTitle.Margin=new Thickness(0);
+            bindTitle.FontWeight=FontWeights.SemiBold;
+            var bindKey=(Button)bindLine.Children[0];bindKey.Margin=new Thickness(0,0,0,0);
+            zoom.Children.Add(new Border {Height=76,BorderBrush=new SolidColorBrush(Color.FromArgb(25,255,255,255)),
+                BorderThickness=new Thickness(0,1,0,0),Child=zoomShortcut});
+
+            var radarBox=Section("Sound radar","");
+            radarBox.Children.RemoveAt(0);
             radarToggle=Toggle("Show where loud sounds come from",current.RadarOn,v=>
             {
-                if(v&&!preferences.RiskAccepted)throw new InvalidOperationException("Review the game-rule notice first.");
                 current.RadarOn=v;
                 Changed();
             });
+            radarToggle.ContentTemplate=VisionTitle("Sound radar");
+            radarToggle.Margin=new Thickness(0,0,0,6);
             radarBox.Children.Add(radarToggle);
-            AddSlider(radarBox,"Radar sensitivity",0,100,current.RadarSensitivity,v=>current.RadarSensitivity=v,"%");
-            AddSlider(radarBox,"Radar opacity",10,100,current.RadarOpacity,v=>current.RadarOpacity=v,"%");
-            radarBox.Children.Add(Step("Size"));
             radarBox.Children.Add(Choices(new[]{"Small","Medium","Large"},()=>current.RadarSize,chosen=>current.RadarSize=chosen,radarSizeChoices));
-            radarBox.Children.Add(Step("Place"));
-            radarBox.Children.Add(Choices(new[]{"Center","Top","Bottom"},()=>current.RadarPlace,chosen=>current.RadarPlace=chosen,radarPlaceChoices));
+            var soundHint=Text("The arcs show where loud sounds come from.",13);
+            soundHint.Foreground=Muted;soundHint.Margin=new Thickness(0,9,0,0);radarBox.Children.Add(soundHint);
+            radarBox.Children.Add(Step("Position"));
+            radarBox.Children.Add(Choices(new[]{"Top","Center","Bottom"},()=>current.RadarPlace,chosen=>current.RadarPlace=chosen,radarPlaceChoices));
+            VisionLevel(radarBox,"Radar sensitivity",0,100,current.RadarSensitivity,v=>current.RadarSensitivity=v,"%");
+            VisionLevel(radarBox,"Radar opacity",10,100,current.RadarOpacity,v=>current.RadarOpacity=v,"%");
 
             // ---- Night Vision
-            var box=Section("Night Vision","Lifts dark scenes. Separate from closing apps in the Boost tab.");
-            right.Children.Add(box);
+            var box=Section("Night Vision","");
             darkBoostToggle=Toggle("Enable Night Vision",current.DarkEnabled,v=>
             {
-                if(v&&!preferences.RiskAccepted)throw new InvalidOperationException("Review the game-rule notice first.");
                 current.DarkEnabled=v;
                 Changed();
             });
+            // Use the title as the toggle label. Keep the original accessible name.
+            box.Children.RemoveAt(0);
+            darkBoostToggle.ContentTemplate=VisionTitle("Night Vision");
+            darkBoostToggle.Margin=new Thickness(0,0,0,6);
             box.Children.Add(darkBoostToggle);
-            BindRow(box,"Night Vision toggle",()=>preferences.DarkKey,v=>preferences.DarkKey=v,DarkBindPressed);
-            var darkHint=Text("Tap the shortcut to switch Night Vision on or off. Hold it and turn the mouse wheel to change the Strength (up for more).",12);
-            darkHint.Foreground=Muted;
-            box.Children.Add(darkHint);
-            // Night Vision always opens up the dark parts and leaves bright areas alone (Smart shadows, on the GPU overlay); the old Fast mode is gone.
-            box.Children.Add(Step("Tint"));
             var colors=new WrapPanel();
             foreach(string name in new[]{"Green","Amber","Cyan","White"})
             {
@@ -134,37 +106,70 @@ namespace Lucent
                     Changed();
                 });
                 chip.Tag=name;
-                StyleChoice(chip,name==current.DarkColor);
+                StyleVisionChoice(chip,name==current.DarkColor);
                 darkColorChoices.Add(chip);
                 colors.Children.Add(chip);
             }
+            VisionPalette(colors);
             box.Children.Add(colors);
-            AddSlider(box,"Strength",0,100,current.DarkStrength,v=>current.DarkStrength=v,"%");
-            AddSlider(box,"Black level",0,100,current.BlackLevel,v=>current.BlackLevel=v,"%");
-            AddScreenShareToggle(box);
+            VisionLevel(box,"Strength",0,100,current.DarkStrength,v=>current.DarkStrength=v,"%");
+            VisionLevel(box,"Black level",0,100,current.BlackLevel,v=>current.BlackLevel=v,"%");
 
-            // ---- Color pop
-            var pop=Section("Color pop","Makes one color stand out, so outlines and abilities are easier to spot.");
-            right.Children.Add(pop);
-            var popRow=new WrapPanel();
-            foreach(string name in new[]{"Off","Red","Orange","Yellow","Green","Cyan","Blue","Magenta"})
-            {
-                string chosen=name;
-                var chip=Action(name,()=>
-                {
-                    if(chosen!="Off"&&!preferences.RiskAccepted){Message("Review the game-rule notice first.");return;}
-                    current.PopColor=chosen;
-                    UpdateLookChoices();
-                    Changed();
-                });
-                chip.Tag=name;chip.Padding=new Thickness(11,8,11,8);chip.FontSize=12;chip.MinHeight=0;chip.Margin=new Thickness(0,0,6,6);
-                StyleChoice(chip,name==current.PopColor);
-                popChoices.Add(chip);
-                popRow.Children.Add(chip);
-            }
-            pop.Children.Add(popRow);
-            AddSlider(pop,"Pop strength",0,100,current.PopStrength,v=>current.PopStrength=v,"%");
+            var light=new StackPanel();
+            visionSample=new VisionSample();
+            light.Children.Add(visionSample);
+            light.Children.Add(ResponsiveColumns(box,zoom));
+            var shortcut=new StackPanel {Margin=new Thickness(20,0,13,0)};
+            BindRow(shortcut,"Night Vision toggle",()=>preferences.DarkKey,v=>preferences.DarkKey=v,DarkBindPressed,"Night Vision shortcut");
+            light.Children.Add(VisionShortcut(shortcut,"Night Vision shortcut","Hold and scroll to adjust strength."));
+            visionSample.IsVisibleChanged+=(sender,args)=>RefreshVisionSample();
+            darkBoostToggle.Click+=(sender,args)=>RefreshVisionSample();
+            radarSample=new RadarSample();
+            radarSample.IsVisibleChanged+=(sender,args)=>RefreshVisionSample();
+            radarBox.Children.Insert(1,radarSample);
+            var radarPage=new Grid {MaxWidth=560,HorizontalAlignment=HorizontalAlignment.Stretch};
+            radarPage.Children.Add(radarBox);
+            stack.Children.Add(ToolSections(new[]{"Night Vision & Zoom","Sound radar"},
+                new FrameworkElement[]{light,radarPage}));
             return stack;
+        }
+        Border VisionShortcut(StackPanel shortcut,string title,string description)
+        {
+            var bind=(DockPanel)shortcut.Children[0];
+            var bindLabel=(TextBlock)bind.Children[1];
+            bind.Children.Remove(bindLabel);bindLabel.Text=title;bindLabel.FontWeight=FontWeights.SemiBold;
+            var bindContent=new WrapPanel {VerticalAlignment=VerticalAlignment.Center};
+            bindLabel.Margin=new Thickness(0,0,18,0);bindContent.Children.Add(bindLabel);
+            var hint=Text(description,13);hint.Foreground=Muted;hint.Margin=new Thickness(0);
+            bindContent.Children.Add(hint);bind.Children.Add(bindContent);
+            return new Border {CornerRadius=new CornerRadius(14),Background=cardSurface,Child=shortcut};
+        }
+        static void SetupVisionOption(Button chip,string name,bool active)
+        {
+            chip.Tag=name;chip.Padding=new Thickness(4,0,4,0);chip.FontSize=13;chip.MinHeight=0;chip.Height=36;
+            chip.Margin=new Thickness(0,0,6,0);chip.HorizontalAlignment=HorizontalAlignment.Stretch;
+            chip.HorizontalContentAlignment=HorizontalAlignment.Center;chip.ContentTemplate=VisionTitle(name,13);
+            System.Windows.Automation.AutomationProperties.SetName(chip,name);
+            Design.SetStill(chip,true);
+            StyleVisionChoice(chip,active);
+        }
+        void VisionLevel(StackPanel section,string label,double min,double max,double value,Action<double> change,string suffix,Action refresh=null)
+        {
+            var parent=section is SectionPanel?((SectionPanel)section).Content:section;
+            var row=new DockPanel {Margin=new Thickness(0,8,0,8)};
+            var ring=new StatRing();
+            var face=new Viewbox {Width=60,Height=60,Child=ring,Margin=new Thickness(0,0,18,0),IsHitTestVisible=false};
+            DockPanel.SetDock(face,Dock.Left);row.Children.Add(face);
+            var controls=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
+            var caption=Text(label,14,true);caption.Margin=new Thickness(0,0,0,3);
+            controls.Children.Add(caption);
+            var level=new Slider {Minimum=min,Maximum=max,Value=value,Height=32,SmallChange=1,IsMoveToPointEnabled=true};
+            System.Windows.Automation.AutomationProperties.SetName(level,label);
+            sliders[label]=level;
+            Action draw=()=>ring.SetControl(refresh==null?level.Value/100:(level.Value-min)/(max-min),Math.Round(level.Value)+suffix);
+            draw();
+            level.ValueChanged+=(s,e)=>{draw();change(level.Value);if(refresh!=null)refresh();else RefreshVisionSample();Changed();};
+            controls.Children.Add(level);row.Children.Add(controls);parent.Children.Add(row);
         }
         // A small heading inside a card.
         static TextBlock Step(string text)
@@ -175,7 +180,7 @@ namespace Lucent
         // A row of choices where exactly one is picked. The list keeps them so loading a look can mark the right one.
         FrameworkElement Choices(string[] names,Func<string> get,Action<string> set,List<Button> into)
         {
-            var row=new WrapPanel();
+            var row=new UniformGrid {Rows=1,Margin=new Thickness(0,0,-6,0)};
             foreach(string name in names)
             {
                 string chosen=name;
@@ -185,58 +190,42 @@ namespace Lucent
                     UpdateLookChoices();
                     Changed();
                 });
-                chip.Tag=name;chip.Padding=new Thickness(11,8,11,8);chip.FontSize=12;chip.MinHeight=0;chip.Margin=new Thickness(0,0,6,6);
-                StyleChoice(chip,name==get());
+                SetupVisionOption(chip,name,name==get());
                 into.Add(chip);
                 row.Children.Add(chip);
             }
             return row;
         }
-        // Zoom for a few seconds from the button, to see what it does. It ends by itself, or with Esc.
-        readonly DispatcherTimer tryZoomTimer=new DispatcherTimer {Interval=TimeSpan.FromSeconds(5)};
-        void TryZoom()
+        CheckBox zoomToggle;
+        void SetZoomShortcutEnabled(bool enabled)
         {
-            if(!preferences.RiskAccepted)
-            {
-                Message("Review the game-rule notice in Vision first.");
-                return;
-            }
-            zoomFromButton=true;
-            StartZoomLevel();zoomed=true;Count(c=>c.ZoomUses++);
-            UpdateEffects();
-            if(TestMode)return;
-            tryZoomTimer.Tick-=OnTryZoomEnd;tryZoomTimer.Tick+=OnTryZoomEnd;
-            tryZoomTimer.Stop();tryZoomTimer.Start();
+            preferences.ZoomShortcutEnabled=enabled;
+            if(zoomToggle!=null)zoomToggle.IsChecked=enabled;
+            zoomHoldActive=false;
+            zoomGameWindow=IntPtr.Zero;
+            if(zoomed){zoomed=false;UpdateEffects();}
+            waitHoldRelease=enabled&&preferences.ZoomBind!=0&&IsHoldBindingDown(preferences.ZoomBind);
+            zoomBindWasDown=waitHoldRelease;
+            StartZoomPolling();
+            SaveSoon();
         }
-        void OnTryZoomEnd(object sender,EventArgs e){EndTryZoom();}
-        internal void EndTryZoom()
-        {
-            tryZoomTimer.Stop();
-            if(!zoomFromButton||!zoomed)return;
-            zoomed=false;zoomFromButton=false;
-            UpdateEffects();
-        }        CheckBox radarToggle;
-        StackPanel zoomManualBox;
+        CheckBox radarToggle;
         // The mode chips: Hold or Toggle. This is a preference, not part of a look.
         void SetZoomMode(bool hold)
         {
             preferences.HoldMouse5Zoom=hold;
             zoomHoldActive=false;
-            if(zoomed&&!zoomFromButton){zoomed=false;UpdateEffects();}
-            foreach(var chip in zoomModeChoices)StyleChoice(chip,Equals(chip.Tag,hold?"Hold":"Toggle"));
+            if(zoomed){zoomed=false;UpdateEffects();}
+            foreach(var chip in zoomModeChoices)StyleVisionChoice(chip,Equals(chip.Tag,hold?"Hold":"Toggle"));
             SaveSoon();
         }
-        readonly List<Button> popChoices=new List<Button>(),radarSizeChoices=new List<Button>(),radarPlaceChoices=new List<Button>(),zoomSharpChoices=new List<Button>(),zoomModeChoices=new List<Button>(),darkModeChoices=new List<Button>();
+        readonly List<Button> radarSizeChoices=new List<Button>(),radarPlaceChoices=new List<Button>(),zoomModeChoices=new List<Button>(),darkModeChoices=new List<Button>();
         // The same switch as the checkbox, for a shortcut pressed in a game.
         void ToggleDarkBoost()
         {
-            if(!preferences.RiskAccepted)
-            {
-                Message("Review the game-rule notice in Vision first.");
-                return;
-            }
             current.DarkEnabled=!current.DarkEnabled;
             if(darkBoostToggle!=null)darkBoostToggle.IsChecked=current.DarkEnabled;
+            RefreshVisionSample();
             Changed();
         }
         // ---- Night Vision: the toggle shortcut held down, plus the mouse wheel, changes the strength (up for more). A quick tap with no wheel still switches it on or off,
@@ -248,7 +237,7 @@ namespace Lucent
         void DarkBindPressed()
         {
             if(darkHold)return;
-            if(TestMode||!preferences.RiskAccepted){ToggleDarkBoost();return;}
+            if(TestMode){ToggleDarkBoost();return;}
             darkWheelUsed=false;
             darkWheel=new ZoomWheelHook(delta=>DarkWheel(delta));
             if(!darkWheel.Start()){darkWheel=null;ToggleDarkBoost();return;}
@@ -285,18 +274,10 @@ namespace Lucent
             if(sliders.TryGetValue("Strength",out slider)&&Math.Abs(slider.Value-current.DarkStrength)<.5)slider.Value=next;
             else{current.DarkStrength=next;Changed();}
         }
-        bool zoomFromButton;
         void ToggleZoom()
         {
-            if(!preferences.RiskAccepted)
-            {
-                Message("Review the game-rule notice in Vision first.");
-                return;
-            }
-            zoomFromButton=false;
             zoomed=!zoomed;
             if(zoomed){StartZoomLevel();Count(c=>c.ZoomUses++);}
-            if(!zoomed)zoomFromButton=false;
             UpdateEffects();
         }
     }

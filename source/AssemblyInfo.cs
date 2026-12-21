@@ -1,10 +1,13 @@
 [assembly:System.Reflection.AssemblyTitle("Lucent")]
 [assembly:System.Reflection.AssemblyProduct("Lucent")]
-[assembly:System.Reflection.AssemblyVersion("1.1226")]
-// Shown to people: the release name and the build number (1.MMYY.build).
-[assembly:System.Reflection.AssemblyInformationalVersion("1.1226")]
+[assembly:System.Reflection.AssemblyVersion("1.1226.2.6")]
+// Public release name. AssemblyVersion stays monotonic for existing signed feeds.
+[assembly:System.Reflection.AssemblyFileVersion("1.0.0.0")]
+[assembly:System.Reflection.AssemblyInformationalVersion("1.0")]
 // The test build number: each snapshot is packaged into a folder lucentsnapshot-N with this N, and About shows it.
-[assembly:System.Reflection.AssemblyMetadata("Snapshot","7")]
+#if !LUCENT_STABLE
+[assembly:System.Reflection.AssemblyMetadata("Snapshot","15")]
+#endif
 [assembly:System.Runtime.CompilerServices.InternalsVisibleTo("lucent.tests")]
 [assembly:System.Runtime.CompilerServices.InternalsVisibleTo("lucent.focus-tests")]
 

@@ -68,7 +68,6 @@ namespace Lucent
             activity["type"]=0;
             activity["status_display_type"]=0;
             activity["name"]=game;
-            activity["details"]=game;
             activity["state"]=info.OnPlayStation?"on PlayStation, with Lucent":"with Lucent";
             if(options.Timeline)
             {

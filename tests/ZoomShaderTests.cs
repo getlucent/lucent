@@ -45,8 +45,46 @@ class ZoomShaderTests
   return Read(device,renderer.RenderOffscreen(look,Identity()));
  }
  static int Near(int a,int b){return Math.Abs(a-b);}
+ static void CheckCapturePacing()
+ {
+  var health=new VisionCaptureHealth();
+  if(health.Observe(0,500))throw new Exception("Stale startup frame");
+  for(int ms=10;ms<=1000;ms+=10)
+   if(health.Observe(ms,1))throw new Exception("Healthy capture switched");
+  for(int ms=1032;ms<2024;ms+=32)
+   if(health.Observe(ms,6))throw new Exception("Switched on a single slow interval");
+  if(!health.Observe(2024,6))throw new Exception("Sustained capture batching was missed");
+  health=new VisionCaptureHealth();
+  for(int ms=0;ms<3000;ms+=32)
+   if(health.Observe(ms,1))throw new Exception("Slow source mistaken for capture lag");
+  health=new VisionCaptureHealth();
+  for(int ms=0;ms<3000;ms+=20)
+   if(health.Observe(ms,4,19))throw new Exception("Slow presentation restarted capture");
+ }
  [STAThread]static int Main()
  {
+  CheckCapturePacing();
+  Check(DesktopGpuZoom.RevealOpacity(0)==0&&DesktopGpuZoom.RevealOpacity(.16)==254,"Overlay must ramp from transparent to just below opaque");
+  for(int ms=1;ms<=500;ms++)
+   Check(DesktopGpuZoom.RevealOpacity(ms/1000d)>=DesktopGpuZoom.RevealOpacity((ms-1)/1000d),"Overlay reveal must never oscillate");
+  var zoom=new ZoomRequest{Zoom=Look.MinimumZoom,Adaptive=true,Sharpness=.6};
+  Check(zoom.UseNativeZoom(1),"Standalone adaptive zoom bypasses desktop capture");
+  Check(!zoom.UseNativeZoom(2),"Multi-monitor zoom stays on its target");
+  zoom.Lift=.5;
+  Check(!zoom.UseNativeZoom(1),"Shadow shader still runs");
+  zoom.Lift=0;zoom.Adaptive=false;
+  Check(zoom.UseNativeZoom(1),"Legacy sharpening must not force desktop capture");
+  var saved=new Preferences();
+  Check(saved.ZoomGamesOnly,"Zoom defaults to focused games");
+  saved.ZoomGamesOnly=false;
+  saved.Desktop.ZoomSharp="Manual";saved.Desktop.Zoom=1;
+  StateStore.Normalize(saved);
+  Check(!saved.ZoomGamesOnly,"Global shortcut preference survives normalization");
+  Check(saved.Desktop.ZoomSharp=="Adaptive"&&saved.Desktop.Zoom==1.1,"Legacy profile zoom migration");
+  zoom.Sharpness=0;
+  Check(zoom.UseNativeZoom(1),"Unsharpened zoom bypasses desktop capture");
+  zoom.Zoom=1;
+  Check(!zoom.UseNativeZoom(1),"Zoom release restores the transform");
   using(var factory=new Factory1())
   using(var device=new Device(DriverType.Warp,DeviceCreationFlags.BgraSupport))
   using(var renderer=new ZoomRenderer(device,factory,IntPtr.Zero,W,H))
@@ -102,6 +140,8 @@ class ZoomShaderTests
    {
     var off=Draw(device,renderer,ramp,new ZoomLook{Zoom=1});
     var lifted=Draw(device,renderer,ramp,new ZoomLook{Zoom=1,Lift=1f});
+    Check(lifted[0,18][0]==0,"Zero must remain black");
+    for(int x=0;x<W;x++)Check(Near(lifted[x,18][0],(int)Math.Round(255*ColorMath.SmartShadow(x*4/255d,1,0)))<=2,"Preview and shader diverged at "+x);
     Check(lifted[10,18][0]>off[10,18][0]+50,"The lift should raise dark grays: "+off[10,18][0]+" -> "+lifted[10,18][0]);
     Check(lifted[60,18][0]>=off[60,18][0]-2&&lifted[60,18][0]>=238,"The lift should leave bright grays alone: "+off[60,18][0]+" -> "+lifted[60,18][0]);
     bool rising=true;for(int x=1;x<W;x++)if(lifted[x,18][0]+2<lifted[x-1,18][0])rising=false;
@@ -113,28 +153,14 @@ class ZoomShaderTests
     var green=Draw(device,renderer,ramp,new ZoomLook{Zoom=1,Lift=1f,Tint=new[]{.12f,1f,.12f}});
     Check(green[40,18][1]>green[40,18][0]*4&&green[40,18][1]>green[40,18][2]*4,"The green tint should keep green and cut red and blue");
    }
-   // Color pop: the chosen color gets richer, everything else is calmed toward gray, and with nothing chosen or no strength the picture is untouched.
-   using(var colors=Source(device,(x,y)=>x<16?new byte[]{200,40,40}:x<32?new byte[]{40,200,40}:x<48?new byte[]{40,40,200}:new byte[]{128,128,128}))
+   using(var night=Source(device,(x,y)=>new byte[]{0,0,(byte)(x<32?8:24)}))
    {
-    var none=Draw(device,renderer,colors,new ZoomLook{Zoom=1,PopHue=-1f,PopStrength=1f});
-    var zero=Draw(device,renderer,colors,new ZoomLook{Zoom=1,PopHue=0f,PopStrength=0f});
-    Check(Near(none[4,18][0],200)<=3&&Near(zero[4,18][0],200)<=3&&Near(none[40,18][2],200)<=3,"Color pop with nothing chosen or no strength must leave the picture alone");
-    var red=Draw(device,renderer,colors,new ZoomLook{Zoom=1,PopHue=0f,PopStrength=1f});
-    Check(red[4,18][0]>=235&&red[4,18][1]<=30&&red[4,18][2]<=30,"The chosen red should get richer: "+string.Join(",",red[4,18]));
-    int greenSpread=Math.Max(red[20,18][0],Math.Max(red[20,18][1],red[20,18][2]))-Math.Min(red[20,18][0],Math.Min(red[20,18][1],red[20,18][2]));
-    Check(greenSpread<160-30,"A color that was not chosen should be calmed: spread "+greenSpread);
-    Check(red[56,18][0]>=128*.85&&red[56,18][0]<=128*1.04&&Near(red[56,18][0],red[56,18][2])<=3,"Gray should hardly change: "+string.Join(",",red[56,18]));
-    var green=Draw(device,renderer,colors,new ZoomLook{Zoom=1,PopHue=120/360f,PopStrength=1f});
-    Check(green[20,18][1]>=235&&green[20,18][0]<=30&&(Math.Max(green[4,18][0],green[4,18][1])-Math.Min(green[4,18][0],green[4,18][2]))<160-30,"Choosing green should lift the green and calm the red");
-    var weak=Draw(device,renderer,colors,new ZoomLook{Zoom=1,PopHue=0f,PopStrength=.3f});
-    Check(weak[4,18][0]>red[4,18][0]-100&&weak[4,18][0]>=200&&weak[40,18][2]>red[40,18][2]&&weak[40,18][2]<200,"A weaker pop should do less");
+    var lifted=Draw(device,renderer,night,new ZoomLook{Zoom=1,Lift=1f});
+    var dark=lifted[10,18];var light=lifted[40,18];
+    Check(dark[0]>10&&light[0]>dark[0],"Blue shadows must gain brightness and retain detail");
+    Check(Math.Abs(dark[2]-dark[0]-8)<=1&&Math.Abs(light[2]-light[0]-24)<=1,"Shadow lift must not amplify a blue cast");
    }
-   // The reddish end of the wheel is still red: a pink-red close to hue 1 is picked up by red at hue 0.
-   using(var near=Source(device,(x,y)=>new byte[]{200,40,70}))
-   {
-    var wrapped=Draw(device,renderer,near,new ZoomLook{Zoom=1,PopHue=0f,PopStrength=1f});
-    Check(wrapped[10,18][0]>=235,"A color just across the start of the wheel should still count as red: "+string.Join(",",wrapped[10,18]));
-   }   // A display turned on its side is captured sideways. Drawn back the right way up, the desktop must look exactly as it does on screen.
+   // A display turned on its side is captured sideways. Drawn back the right way up, the desktop must look exactly as it does on screen.
    foreach(int turns in new[]{1,2,3})
    {
     int sw=turns%2==1?H:W,sh=turns%2==1?W:H;

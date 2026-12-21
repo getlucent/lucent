@@ -16,9 +16,9 @@ Free and open source (MIT) · Windows 10 / 11 · **[Download Lucent-Setup.exe](h
 - **Vibrance up to 300%**, a red filter, screen dimming and color-blindness modes, for each display
 - **Resolution and refresh rate** switching from Display, a shortcut, or a game profile
 - **Window stretch** scales a windowed game to fill the screen while keeping the monitor resolution
-- **Games** brings your library, favorites, playtime and per-game settings together. In the 1.0 preview, game settings can also restore your monitor mode while a game is out of focus.
+- **Games** brings your library, favorites, playtime and per-game settings together. Save a game's resolution, vibrance and crosshair. Restore your desktop resolution on exit or whenever you Alt+Tab.
 - **Quick Panel** gives you a shortcut to display, Window stretch, and audio controls
-- **Crosshair, Zoom, Night Vision, Color Pop and Sound Radar**
+- **Crosshair, Zoom, Night Vision and Sound Radar**
 - **Boost** shows what uses memory and lets you choose which apps to close. Game sessions can apply a power plan and free memory at launch.
 - **A player** with synced lyrics, a floating mini player and Discord Rich Presence
 - **Colors that follow the music**: the whole app takes its colors from the album that is playing
@@ -55,7 +55,7 @@ Lucent's visual effects work through Windows and do not inject code into games. 
 <details>
 <summary><b>Can I show my display effects on a stream?</b></summary>
 <br>
-Enable <b>Show effects in screen shares</b> in Settings. The 1.0 preview gives this switch its own <b>Screen Sharing</b> category. In local Windows tests, display capture included the effect and capture of the game window alone kept its original colors. Capture behavior can vary by application and capture method.
+Lucent adjusts colors on your display. Recordings and streams may show the original colors depending on the capture method.
 </details>
 
 <details>

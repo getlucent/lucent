@@ -1,4 +1,5 @@
 using System;
+using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using System.Windows;
@@ -29,6 +30,9 @@ namespace Lucent
         internal readonly LyricsView Lyrics=new LyricsView {Visibility=Visibility.Hidden};
         readonly Preferences preferences;
         readonly bool testMode;
+        readonly FloatingPlayerClose closing;
+        readonly TranslateTransform rise=new TranslateTransform();
+        readonly ScaleTransform zoom=new ScaleTransform();
         readonly ScaleTransform scale=new ScaleTransform(1,1);
         readonly Grid face=new Grid();
         readonly Grid page=new Grid();
@@ -48,7 +52,7 @@ namespace Lucent
         bool lyricsPending;Action lyricsArrived;
         int lyricsToken,shownElapsed=-1,shownLength=-1;
         bool lyricsOn,animating,faded;
-        bool sizingByHand;
+        bool sizingByHand,tuckMoving;
         DateTime lastActive=DateTime.UtcNow;
         // Set by the app so a change is saved.
         internal Action Changed=()=>{};
@@ -74,8 +78,8 @@ namespace Lucent
             seekRow.IsHitTestVisible=controls.IsHitTestVisible=windowButtons.IsHitTestVisible=f<.5;
             if(animating||!IsInitialized||ActualWidth<=0)return;
             double s=Scale;
-            double height=lyricsOn?(tuckBaseHeight>0?tuckBaseHeight:ActualHeight)-TuckRows*f*s:(CompactHeight-TuckRows*f)*s;
-            if(Math.Abs(ActualHeight-height)<.5)return;
+            double height=Math.Round(lyricsOn?(tuckBaseHeight>0?tuckBaseHeight:ActualHeight)-TuckRows*f*s:(CompactHeight-TuckRows*f)*s);
+            if(Math.Abs(Height-height)<.5)return;
             tucking=true;Height=height;tucking=false;
         }
 
@@ -92,6 +96,7 @@ namespace Lucent
             Core=new PlayerCore(this,testMode) {artworkPixels=256,showProgress=ShowProgress,showNote=note=>labels.ToolTip=note,trackChanged=TrackChanged,artworkChanged=ArtworkChanged};
             Volume=new VolumeControl(testMode,18,64);
             Volume.Source=()=>Core.Source;
+            closing=new FloatingPlayerClose(this);
             Title="Lucent · Mini player";
             if(testMode){WindowStartupLocation=WindowStartupLocation.Manual;Left=-20000;Top=-20000;ShowActivated=false;}
             // The mini player always opens without lyrics (they are switched on from its own button).
@@ -113,6 +118,7 @@ namespace Lucent
             WindowChrome.SetWindowChrome(this,new WindowChrome {CaptionHeight=0,ResizeBorderThickness=new Thickness(6),GlassFrameThickness=new Thickness(0),CornerRadius=new CornerRadius(0)});
             SourceInitialized+=(s,e)=>
             {
+                if(!testMode)PlaceAtPreferredPosition();
                 WindowEdges.Round(this);
                 var source=HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
                 if(source!=null)source.AddHook(KeepShape);
@@ -139,8 +145,7 @@ namespace Lucent
             Loaded+=async(s,e)=>
             {
                 if(testMode)return;
-                PlaceAtPreferredPosition();
-                Design.Animate((UIElement)Content,OpacityProperty,0,1,170);
+                AnimateEntry();
                 idleTimer.Start();
                 await Core.Start();
             };
@@ -148,21 +153,33 @@ namespace Lucent
             Closed+=(s,e)=>{idleTimer.Stop();Core.Stop();};
         }
 
-        // Opening: the card grows out of the corner nearest the app, as if the app had been tucked into it.
-        static void Grow(UIElement content)
+        internal void AnimateEntry()
         {
-            var grow=new ScaleTransform(1,1);
-            content.RenderTransformOrigin=new Point(.5,.5);content.RenderTransform=grow;
-            var swell=new DoubleAnimation(.94,1,TimeSpan.FromMilliseconds(280)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}};
-            swell.Completed+=(s,e)=>{grow.BeginAnimation(ScaleTransform.ScaleXProperty,null);grow.BeginAnimation(ScaleTransform.ScaleYProperty,null);content.RenderTransform=Transform.Identity;};
-            grow.BeginAnimation(ScaleTransform.ScaleXProperty,swell);grow.BeginAnimation(ScaleTransform.ScaleYProperty,swell.Clone());
+            if(!preferences.Motion||preferences.PerformanceMode)return;
+            var motion=new TransformGroup();
+            motion.Children.Add(zoom);motion.Children.Add(rise);
+            face.RenderTransformOrigin=new Point(.5,.65);
+            face.RenderTransform=motion;
+            var ease=new CubicEase{EasingMode=EasingMode.EaseOut};
+            Func<double,double,int,DoubleAnimation> tween=(from,to,ms)=>PlayerBar.Smooth(
+                new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(ms)){EasingFunction=ease,FillBehavior=FillBehavior.Stop});
+            var size=tween(.955,1,280);
+            var slide=tween(10,0,280);
+            var fade=tween(0,1,190);
+            face.Opacity=1;
+            zoom.BeginAnimation(ScaleTransform.ScaleXProperty,size);
+            zoom.BeginAnimation(ScaleTransform.ScaleYProperty,size);
+            face.BeginAnimation(OpacityProperty,fade);
+            rise.BeginAnimation(TranslateTransform.YProperty,slide);
         }
+
         // ---- Building the window
         void Build()
         {
             var root=new Grid {Background=Background,ClipToBounds=true};
             root.Children.Add(Backdrop);
             face.LayoutTransform=scale;
+            face.Opacity=testMode||preferences.PerformanceMode||!preferences.Motion?1:0;
             root.Children.Add(face);
             Content=root;
             Backdrop.Lively=true;Backdrop.Speed=preferences.MiniBackdropSpeed*2;   // the small player drifts livelier than the big one
@@ -192,6 +209,7 @@ namespace Lucent
             Grid.SetRow(header,0);page.Children.Add(header);
 
             Lyrics.Margin=new Thickness(14,2,14,0);
+            Lyrics.RenderTransform=lyricsRise;
             Lyrics.Seek=seconds=>{shownElapsed=-1;var ignored=Core.Seek(seconds);};
             Grid.SetRow(Lyrics,1);page.Children.Add(Lyrics);
 
@@ -245,7 +263,6 @@ namespace Lucent
             // Close. Keeping the player on top is a setting of Lucent (Settings, General), on by default.
             // The same close button as the Lucent window, with the same hover.
             var close=Design.WindowButton((Style)Resources["ChromeAction"],"Close",Close);
-            close.MouseEnter+=(s,e)=>PrepareClosePicture();   // the picture for the closing motion is taken when the pointer arrives, so pressing the button has nothing to wait for
             close.ToolTip=null;
             windowButtons.Children.Add(close);
             face.Children.Add(windowButtons);
@@ -273,10 +290,9 @@ namespace Lucent
         [StructLayout(LayoutKind.Sequential)]struct Box{public int Left,Top,Right,Bottom;}
         IntPtr KeepShape(IntPtr window,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
         {
-            if(message==0x0231)sizingByHand=true;
-            else if(message==0x0232){sizingByHand=false;Backdrop.Hold(false);OnSized();}
+            if(message==0x0231){sizingByHand=true;UpdateBackdropHold();}
+            else if(message==0x0232){sizingByHand=false;UpdateBackdropHold();OnSized();}
             if(message!=0x0214||lyricsOn||animating||Tuck>.001)return IntPtr.Zero;
-            Backdrop.Hold(true);
             var box=(Box)Marshal.PtrToStructure(lParam,typeof(Box));
             double ratio=BaseWidth/CompactHeight;
             int edge=wParam.ToInt32(),width=box.Right-box.Left,height=box.Bottom-box.Top;
@@ -322,9 +338,8 @@ namespace Lucent
         void OnSized()
         {
             double factor=ScaleFor(ActualWidth);
-            scale.ScaleX=scale.ScaleY=factor;
-            if(animating)return;
-            if(tucking)return;
+            if(scale.ScaleX!=factor)scale.ScaleX=scale.ScaleY=factor;
+            if(animating||tuckMoving||tucking)return;
             double wanted=lyricsOn?Math.Max(ActualHeight,(420-TuckRows*Tuck)*factor):(CompactHeight-TuckRows*Tuck)*factor;
             // While it is dragged by hand, Windows is told the shape (above); it is settled when the drag ends.
             if(!sizingByHand&&Math.Abs(ActualHeight-wanted)>1){animating=true;Height=Math.Round(wanted);animating=false;}
@@ -338,106 +353,91 @@ namespace Lucent
         }
         // Moves to a new size, keeping the top left corner where it is unless the bottom would leave the screen.
         int resizeMotion;
-        void ResizeTo(Size target,bool animate,Action after=null)
+        void ResizeTo(Size target,bool animate)
         {
-            resizeMotion++;
+            int motion=++resizeMotion;
+            bool glide=animate&&IsVisible&&!testMode&&!preferences.PerformanceMode;
             var area=SystemParameters.WorkArea;
             double top=testMode?Top:Math.Max(area.Top,Math.Min(Top,area.Bottom-target.Height));
+            double fromTop=Top,fromHeight=ActualHeight;
             animating=true;
+            // A drawer and an idle tuck both control the window height. Start the drawer with the window where it is.
+            tuckMotion++;
+            tuckMoving=faded=false;
+            Tuck=0;
+            BeginAnimation(TuckProperty,null);
             MinWidth=100;MaxWidth=4000;MinHeight=60;MaxHeight=4000;
             Action finish=()=>
             {
-                BeginAnimation(WidthProperty,null);BeginAnimation(HeightProperty,null);BeginAnimation(TopProperty,null);
-                Lyrics.CacheMode=null;Backdrop.Hold(false);
-                if(lyricsOn)lyricsRow.Height=new GridLength(1,GridUnitType.Star);
+                if(motion!=resizeMotion)return;
                 Width=target.Width;Height=target.Height;if(!testMode)Top=top;
+                BeginAnimation(HeightProperty,null);BeginAnimation(TopProperty,null);
+                if(lyricsOn)lyricsRow.Height=new GridLength(1,GridUnitType.Star);
                 ApplyLimits();
                 animating=false;
-                OnSized();
+                UpdateBackdropHold();
                 Lyrics.Thaw();
                 // Lyrics that arrived while the window was moving are put in now, so laying them out did not hold up a step of the glide.
                 var arrived=lyricsArrived;lyricsArrived=null;if(arrived!=null)arrived();
-                if(after!=null)after();
+                if(lyricsOn&&Lyrics.Visibility!=Visibility.Visible)RevealLyrics(glide);
             };
-            if(!animate||!IsVisible||testMode){finish();return;}
-            // The lyrics keep their layout and are drawn once as a picture while the window changes size, so only the window moves.
-            // (No picture of the lyrics is made: with their row already at its final size they are not laid out or redrawn at each step, and a cached picture of them was drawn again at every step.)
-            Lyrics.Frozen=true;Backdrop.Hold(true);
+            if(!glide){finish();return;}
+            // Keep the lyrics at their final layout so the growing window only uncovers the row.
+            if(lyricsOn)lyricsRow.Height=new GridLength(Math.Max(100,target.Height/ScaleFor(target.Width)-CompactHeight));
+            Lyrics.Frozen=true;UpdateBackdropHold();
             var ease=new CubicEase {EasingMode=EasingMode.EaseOut};
-            var grow=new DoubleAnimation(ActualHeight,target.Height,TimeSpan.FromMilliseconds(220)){EasingFunction=ease};
+            var grow=new DoubleAnimation(fromHeight,target.Height,TimeSpan.FromMilliseconds(220)){EasingFunction=ease};
             grow.Completed+=(s,e)=>finish();
             // The width changes at once and only the height glides, like a drawer: resizing in both directions at every step lagged, most of all when the window
             // had been made bigger first and had to change its width to open the lyrics.
-            BeginAnimation(WidthProperty,null);Width=target.Width;
+            Width=target.Width;
             // The glide starts at once, on the click: nothing heavy happens first (the lyrics themselves only come in when the window has arrived).
-            BeginAnimation(TopProperty,new DoubleAnimation(Top,top,TimeSpan.FromMilliseconds(220)){EasingFunction=ease});
+            BeginAnimation(TopProperty,new DoubleAnimation(fromTop,top,TimeSpan.FromMilliseconds(220)){EasingFunction=ease});
             BeginAnimation(HeightProperty,grow);
         }
 
-        // ---- Closing: the window closes at once, and a picture of it takes its place, shrinks a little toward its middle (to about 90%) and drops a few pixels while it
-        // fades away, quickly. (The picture lives in a window of its own, so nothing of the real window has to be redrawn or resized at every step, which is what keeps it smooth.)
-        bool closeMoved,closeStarted;
-        // Closing: a picture of the window is put on screen first (in a window of its own), and only when that has been drawn does the real window close, so there is
-        // never a gap or a flash between them; then the picture shrinks a little and fades.
-        protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
+        protected override void OnClosing(CancelEventArgs e)
         {
             base.OnClosing(e);
-            if(e.Cancel||closeMoved||testMode||!IsVisible||WindowState!=WindowState.Normal||Dispatcher.HasShutdownStarted)return;
-            e.Cancel=true;
-            if(closeStarted)return;
-            closeStarted=true;
-            Action closeForReal=()=>{if(closeMoved)return;closeMoved=true;Close();};
-            try{HopAway(closeForReal);}catch(Exception){closeForReal();}
+            if(!e.Cancel&&!testMode&&preferences.Motion&&!preferences.PerformanceMode)
+                e.Cancel=BeginDismissal();
         }
-        RenderTargetBitmap closePicture;DateTime closePictureAt;
-        RenderTargetBitmap TakePicture()
+        internal bool BeginDismissal(){return closing.Begin(PauseForClose,true);}
+        internal void CloseImmediately(){closing.CloseImmediately();}
+        void PauseForClose()
         {
-            double w=ActualWidth,h=ActualHeight;
-            var dpi=VisualTreeHelper.GetDpi(this);
-            var picture=new RenderTargetBitmap((int)Math.Ceiling(w*dpi.DpiScaleX),(int)Math.Ceiling(h*dpi.DpiScaleY),96*dpi.DpiScaleX,96*dpi.DpiScaleY,PixelFormats.Pbgra32);
-            picture.Render((Visual)Content);picture.Freeze();
-            return picture;
-        }
-        void PrepareClosePicture()
-        {
-            if(testMode||!IsVisible||ActualWidth<20||ActualHeight<20||closePicture!=null&&DateTime.UtcNow-closePictureAt<TimeSpan.FromSeconds(2))return;
-            Dispatcher.BeginInvoke(new Action(()=>{try{closePicture=TakePicture();closePictureAt=DateTime.UtcNow;}catch(Exception){closePicture=null;}}),DispatcherPriority.Background);
-        }
-        void HopAway(Action closeReal)
-        {
-            double w=ActualWidth,h=ActualHeight;
-            if(w<20||h<20){closeReal();return;}
-            var picture=closePicture!=null&&DateTime.UtcNow-closePictureAt<TimeSpan.FromSeconds(3)?closePicture:TakePicture();
-            closePicture=null;
-            var shrink=new ScaleTransform(1,1);
-            var image=new Image {Source=picture,Stretch=Stretch.Fill,IsHitTestVisible=false,Clip=new RectangleGeometry(new Rect(0,0,w,h),9,9),RenderTransformOrigin=new Point(.5,.5),RenderTransform=shrink};
-            var ghost=new Window
+            // Hold the current entry frame. The compositor fades the whole window,
+            // including the artwork and background, without rescaling its layout.
+            foreach(var axis in new[]{ScaleTransform.ScaleXProperty,ScaleTransform.ScaleYProperty})
             {
-                WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=Topmost,Focusable=false,
-                WindowStartupLocation=WindowStartupLocation.Manual,Left=Left,Top=Top,Width=w,Height=h,IsHitTestVisible=false,Content=image
-            };
-            bool started=false;
-            Action start=()=>
+                zoom.SetValue(axis,zoom.GetValue(axis));
+                zoom.BeginAnimation(axis,null);
+            }
+            rise.Y=rise.Y;
+            rise.BeginAnimation(TranslateTransform.YProperty,null);
+            face.Opacity=face.Opacity;
+            face.BeginAnimation(OpacityProperty,null);
+            idleTimer.Stop();
+            Core.Stop();
+            Backdrop.Hold(true);
+            resizeMotion++;
+            tuckMotion++;
+            lyricsToken++;
+            if(animating)
             {
-                if(started)return;started=true;
-                closeReal();
-                // At the screen's own rate: it settles back a little on a soft spring while it fades, softly at both ends.
-                var quick=TimeSpan.FromMilliseconds(280);
-                var scale=PlayerBar.Smooth(new DoubleAnimation(1,.93,quick){EasingFunction=new PlayerBar.SpringEase(1,.95)});
-                shrink.BeginAnimation(ScaleTransform.ScaleXProperty,scale);
-                shrink.BeginAnimation(ScaleTransform.ScaleYProperty,PlayerBar.Smooth(scale.Clone()));
-                // The fade runs the whole time, softly at both ends (an ease-in left it almost whole and then took it away in the last few frames).
-                var fade=PlayerBar.Smooth(new DoubleAnimation(1,0,quick){EasingFunction=new SineEase {EasingMode=EasingMode.EaseInOut}});
-                fade.Completed+=(s,a)=>ghost.Close();
-                ghost.BeginAnimation(OpacityProperty,fade);
-            };
-            ghost.ContentRendered+=(s,a)=>start();
-            // If it were never drawn, the window still closes.
-            var guard=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(250)};
-            guard.Tick+=(s,a)=>{guard.Stop();start();};
-            guard.Start();
-            ghost.Show();
-        }        // ---- Lyrics
+                Height=ActualHeight;
+                SetValue(TopProperty,GetValue(TopProperty));
+                BeginAnimation(HeightProperty,null);
+                BeginAnimation(TopProperty,null);
+            }
+            if(tuckMoving)
+            {
+                SetValue(TuckProperty,GetValue(TuckProperty));
+                BeginAnimation(TuckProperty,null);
+            }
+        }
+
+        // ---- Lyrics
         void ShowLyricsButton()
         {
             // On, the icon is fully lit and glows; off, it is dim.
@@ -449,74 +449,33 @@ namespace Lucent
             lyricsOn=!lyricsOn;preferences.ShowLyrics=lyricsOn;Changed();
             ShowLyricsButton();
             // The lyrics of the song are kept while they are closed, so opening them again for the same song builds nothing. Only a search still on its way is dropped.
-            if(lyricsOn){ShowLyricsView(true);LoadLyrics();Lyrics.Update(Core.progressValue);}
-            else{if(lyricsPending){lyricsToken++;lyricsSong=null;lyricsPending=false;lyricsArrived=null;}HideLyricsView(true);}
-        }
-        // The lyrics take the room between the title and the progress bar; the window grows to the size this view last had.
-        // The lyrics open and close without resizing the window a step at a time (every step re-laid-out and redrew the whole window, which is what stuttered):
-        // the window takes its new size at once, and only the lyrics move: they fade in and rise a little, or fade out and sink a little before the window
-        // takes its small size.
-        readonly TranslateTransform lyricsRise=new TranslateTransform();
-        int lyricsMotion;
-        void ShowLyricsView(bool animate)
-        {
-            int motion=++lyricsMotion;
-            // The window grows downward from its small size (the lyrics expand out of it, as a drawer, instead of a new window opening), and the lyrics fade in as it grows.
-            bool glide=animate&&IsVisible&&!testMode;
-            var target=LyricsSizeFor(ActualWidth>0?ActualWidth:Width);
-            // While the window grows the lyrics already have the size they will end with (their row is as tall as it will be and the controls wait below it), so nothing
-            // inside is laid out or redrawn at every step: the window only uncovers it. A row that followed the window's height had the whole list drawn again at every step.
-            lyricsRow.Height=glide?new GridLength(Math.Max(100,target.Height/ScaleFor(target.Width)-CompactHeight)):new GridLength(1,GridUnitType.Star);
-            Lyrics.RenderTransform=lyricsRise;
-            if(glide)
+            double width=ActualWidth>0?ActualWidth:Width;
+            if(lyricsOn)
             {
-                // The window starts to open on the click itself, empty: laying out and drawing the lyrics is the slow part (it used to hold the click up for a moment),
-                // so they are only brought in once the window has arrived, and fade in there. The glide itself then draws no text at all.
-                Lyrics.Visibility=Visibility.Hidden;
-                ResizeTo(target,true,()=>
-                {
-                    if(motion!=lyricsMotion||!lyricsOn)return;
-                    Lyrics.Opacity=0;Lyrics.Visibility=Visibility.Visible;
-                    Lyrics.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(170)){BeginTime=TimeSpan.FromMilliseconds(50),EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut}});
-                    lyricsRise.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(10,0,TimeSpan.FromMilliseconds(200)){BeginTime=TimeSpan.FromMilliseconds(50),EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut}});
-                });
+                ResizeTo(LyricsSizeFor(width),true);
+                LoadLyrics();
+                Lyrics.Update(Core.progressValue,Core.Track!=null&&Core.Track.Playing);
             }
             else
             {
-                Lyrics.Visibility=Visibility.Visible;
-                ResizeTo(target,false);
-                Lyrics.BeginAnimation(OpacityProperty,null);Lyrics.Opacity=1;lyricsRise.BeginAnimation(TranslateTransform.YProperty,null);lyricsRise.Y=0;
+                if(lyricsPending){lyricsToken++;lyricsSong=null;lyricsPending=false;lyricsArrived=null;}
+                Lyrics.Visibility=Visibility.Hidden;
+                Lyrics.BeginAnimation(OpacityProperty,null);
+                lyricsRise.BeginAnimation(TranslateTransform.YProperty,null);
+                lyricsRow.Height=new GridLength(0);
+                ResizeTo(new Size(Math.Round(width),Math.Round(CompactHeight*ScaleFor(width))),true);
             }
         }
-        void HideLyricsView(bool animate)
+        readonly TranslateTransform lyricsRise=new TranslateTransform();
+        void RevealLyrics(bool animate)
         {
-            int motion=++lyricsMotion;
-            Action close=()=>
-            {
-                if(motion!=lyricsMotion||lyricsOn)return;
-                lyricsRow.Height=new GridLength(0);
-                Lyrics.Visibility=Visibility.Hidden;
-                // With the lyrics already faded away, the window folds back up to its small size.
-                double keep=ActualWidth>0?ActualWidth:Width;
-                ResizeTo(new Size(Math.Round(keep),Math.Round(CompactHeight*ScaleFor(keep))),animate&&IsVisible&&!testMode);
-                Lyrics.BeginAnimation(OpacityProperty,null);Lyrics.Opacity=1;lyricsRise.BeginAnimation(TranslateTransform.YProperty,null);lyricsRise.Y=0;
-            };
-            // The lyrics go at once and the window starts to fold on the click itself (fading them out first made the click feel late).
-            close();
-        }        // A see-through window of its own that shows a picture of this window as it is now, in the same place.
-        Window MakeGhost()
-        {
-            double w=ActualWidth,h=ActualHeight;
-            var dpi=VisualTreeHelper.GetDpi(this);
-            var picture=new RenderTargetBitmap((int)Math.Ceiling(w*dpi.DpiScaleX),(int)Math.Ceiling(h*dpi.DpiScaleY),96*dpi.DpiScaleX,96*dpi.DpiScaleY,PixelFormats.Pbgra32);
-            picture.Render((Visual)Content);picture.Freeze();
-            return new Window
-            {
-                WindowStyle=WindowStyle.None,ResizeMode=ResizeMode.NoResize,AllowsTransparency=true,Background=Brushes.Transparent,ShowInTaskbar=false,ShowActivated=false,Topmost=Topmost,Focusable=false,
-                WindowStartupLocation=WindowStartupLocation.Manual,Left=Left,Top=Top,Width=w,Height=h,IsHitTestVisible=false,
-                Content=new Border {CornerRadius=new CornerRadius(9),ClipToBounds=true,IsHitTestVisible=false,Child=new Image {Source=picture,Width=w,Height=h,Stretch=Stretch.None,HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Top,IsHitTestVisible=false}}
-            };
-        }        // Looks the playing song up once per song, and only while lyrics are switched on. Tests never go online.
+            Lyrics.Visibility=Visibility.Visible;
+            if(!animate)return;
+            var ease=new CubicEase {EasingMode=EasingMode.EaseOut};
+            Lyrics.BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(170)){EasingFunction=ease});
+            lyricsRise.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(10,0,TimeSpan.FromMilliseconds(200)){EasingFunction=ease});
+        }
+        // Looks the playing song up once per song, and only while lyrics are switched on. Tests never go online.
         void LoadLyrics()
         {
             if(!lyricsOn)return;
@@ -542,7 +501,7 @@ namespace Lucent
                 {
                     if(token!=lyricsToken||!lyricsOn)return;
                     lyricsPending=false;
-                    Action put=()=>{if(token!=lyricsToken)return;Lyrics.SetLyrics(result);Lyrics.Update(Core.progressValue);};
+                    Action put=()=>{if(token!=lyricsToken)return;Lyrics.SetLyrics(result);Lyrics.Update(Core.progressValue,Core.Track!=null&&Core.Track.Playing);};
                     if(animating)lyricsArrived=put;else put();
                 }));
             });
@@ -565,23 +524,37 @@ namespace Lucent
             Wake();
         }
         // ---- Hiding the controls while idle
-        internal void Wake(){lastActive=DateTime.UtcNow;if(faded)ApplyChromeFade(false);}
+        internal void Wake(){lastActive=DateTime.UtcNow;if(faded&&!animating)ApplyChromeFade(false);}
         bool HideWanted{get{return lyricsOn?preferences.MiniHideLyrics:preferences.MiniHideCompact;}}
         // The timer calls this with the time now; tests call it with a later time.
         internal void TickIdle(DateTime now)
         {
+            if(animating||sizingByHand)return;
             bool idle=HideWanted&&!seek.Dragging&&now-lastActive>TimeSpan.FromSeconds(3);
             if(idle!=faded)ApplyChromeFade(idle);
         }
+        int tuckMotion;
+        void UpdateBackdropHold(){Backdrop.Hold(animating||tuckMoving||sizingByHand);}
         void ApplyChromeFade(bool hide)
         {
             faded=hide;
             if(hide&&Tuck<.001)tuckBaseHeight=ActualHeight;
-            if(testMode||!IsVisible){BeginAnimation(TuckProperty,null);Tuck=hide?1:0;return;}
+            int turn=++tuckMotion;
+            double from=Tuck,target=hide?1:0;
+            Action finish=()=>
+            {
+                if(turn!=tuckMotion)return;
+                Tuck=target;
+                BeginAnimation(TuckProperty,null);
+                tuckMoving=false;
+                UpdateBackdropHold();
+            };
+            if(testMode||!IsVisible||preferences.PerformanceMode){finish();return;}
             // Growing back is gentler than leaving, and the drifting colors rest while the window changes size, so every frame goes to the resize.
-            var motion=new DoubleAnimation(Tuck,hide?1:0,TimeSpan.FromMilliseconds(hide?420:380)){EasingFunction=new QuinticEase {EasingMode=hide?EasingMode.EaseInOut:EasingMode.EaseOut},FillBehavior=FillBehavior.HoldEnd};
-            Backdrop.Hold(true);
-            motion.Completed+=(s,e)=>Backdrop.Hold(false);
+            var motion=new DoubleAnimation(from,target,TimeSpan.FromMilliseconds(hide?420:380)){EasingFunction=new QuinticEase {EasingMode=hide?EasingMode.EaseInOut:EasingMode.EaseOut}};
+            tuckMoving=true;
+            UpdateBackdropHold();
+            motion.Completed+=(s,e)=>finish();
             BeginAnimation(TuckProperty,motion);
         }        internal void SetOnTop(bool on){Topmost=on;}
 
@@ -600,7 +573,7 @@ namespace Lucent
             {
                 var playing=Core.Track;
                 if(playing==null?lyricsSong!=null:(playing.Source+"|"+playing.Title+"|"+playing.Artist)!=lyricsSong)LoadLyrics();
-                Lyrics.Update(Core.progressValue);
+                Lyrics.Update(Core.progressValue,playing!=null&&playing.Playing);
             }
             // The colors drift only while something is playing.
             Backdrop.SetActive(Core.Track!=null&&!preferences.PerformanceMode);

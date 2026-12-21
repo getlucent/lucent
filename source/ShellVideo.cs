@@ -36,95 +36,96 @@ namespace Lucent
         FrameworkElement VideoPage()
         {
             var stack = new StackPanel { Margin = new Thickness(0, 10, 0, 5) };
-            
-            stack.Children.Add(Text(TabTitle("Video"), 34, true));
-            var header = new WrapPanel();
-            displayStatus.Text = CurrentModeText();
-            displayStatus.FontSize = 14;displayStatus.Foreground=Muted;
-            displayStatus.VerticalAlignment = VerticalAlignment.Center;
-            displayStatus.Margin = new Thickness(0, 0, 18, 0);
-            // The status line is one element kept for the life of the window. When a display is plugged in or removed this page is built again, and the line
-            // is still in the old page: it is taken out of there first (adding it while it had a parent was the "already the logical child" error).
+
+            var monitors=MonitorCards("Video",new Thickness(0,0,0,8));
+            if(displays.Count>1)stack.Children.Add(monitors);
+            var hero=new Grid {Height=168,Margin=new Thickness(0,0,0,14)};
+            hero.SizeChanged+=(s,e)=>hero.Clip=new RectangleGeometry(new Rect(hero.RenderSize),16,16);
+            // The desktop effect already colors this image. A second filter here would exaggerate it.
+            hero.IsVisibleChanged+=(s,e)=>{
+                if(hero.IsVisible&&hero.Background==null)
+                    hero.Background=new ImageBrush(VisionSample.ReadPhoto("Dome.jpg",2048)){Stretch=Stretch.UniformToFill};
+            };
+            var shade=new LinearGradientBrush(Color.FromArgb(0,0,0,0),Color.FromArgb(220,0,0,0),90);
+            hero.Children.Add(new Border {Background=shade,Height=110,VerticalAlignment=VerticalAlignment.Bottom});
+            var header=new DockPanel {Margin=new Thickness(20,0,16,14),VerticalAlignment=VerticalAlignment.Bottom};
+            hero.Children.Add(header);stack.Children.Add(hero);
+            displayStatus.Text=CurrentModeText();
+            displayStatus.FontSize=14;displayStatus.Foreground=Brushes.White;
+            displayStatus.VerticalAlignment=VerticalAlignment.Center;displayStatus.Margin=new Thickness(0);
             Adopt(displayStatus);
-            header.Children.Add(displayStatus);
-            var compare = Action("Compare", () => { });
-            compare.Background=Brushes.Transparent;
-            compare.Content=IconLabel("Compare","Compare",13);
-            compare.ToolTip = "Hold to compare with your desktop baseline";
-            compare.PreviewMouseLeftButtonDown += (sender, args) =>
-            {
-                comparing=true;
+            var active=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
+            colorLookName=Text("",22,true);colorLookName.Margin=new Thickness(0,0,0,3);
+            active.Children.Add(colorLookName);active.Children.Add(displayStatus);
+            var compare=Action("",()=>{});
+            compare.Padding=new Thickness(12,0,12,0);
+            compare.Height=38;compare.VerticalAlignment=VerticalAlignment.Center;
+            compare.Width=178;
+            compare.HorizontalContentAlignment=HorizontalAlignment.Center;
+            var idle=new SolidColorBrush(Color.FromArgb(210,14,14,17));compare.Background=idle;compare.Margin=new Thickness(0);compare.Cursor=Cursors.Hand;
+            var contents=new StackPanel {Orientation=Orientation.Horizontal};
+            var split=new System.Windows.Shapes.Path {
+                Data=Geometry.Parse("M2,4 H18 V16 H2 Z M10,1 V19 M7,8 L5,10 7,12 M13,8 L15,10 13,12"),
+                Width=20,Height=20,StrokeThickness=2,StrokeLineJoin=PenLineJoin.Round,
+                Stroke=Brushes.White,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,0,9,0),SnapsToDevicePixels=true
+            };
+            var caption=new TextBlock {Text="Hold to compare",FontSize=13,FontWeight=FontWeights.SemiBold,
+                Foreground=Brushes.White,VerticalAlignment=VerticalAlignment.Center};
+            contents.Children.Add(split);
+            contents.Children.Add(caption);
+            compare.Content=contents;
+            System.Windows.Automation.AutomationProperties.SetName(compare,"Hold to compare");
+            Action<bool> preview=held=>{
+                if(comparing==held)return;
+                comparing=held;RefreshColorPresets();
+                caption.Text=held?"Original colors":"Hold to compare";
+                compare.Background=held?Brushes.White:idle;
+                split.Stroke=caption.Foreground=held?Brushes.Black:Brushes.White;
                 UpdateEffects();
             };
-            compare.LostMouseCapture += (sender, args) =>
+            compare.PreviewMouseLeftButtonDown+=(sender,args)=>preview(true);
+            compare.PreviewMouseLeftButtonUp+=(sender,args)=>preview(false);
+            compare.LostMouseCapture+=(sender,args)=>preview(false);
+            compare.PreviewKeyDown+=(sender,args)=>{if(args.Key==Key.Space)preview(true);};
+            compare.PreviewKeyUp+=(sender,args)=>{if(args.Key==Key.Space)preview(false);};
+            compare.LostKeyboardFocus+=(sender,args)=>preview(false);
+            compare.IsVisibleChanged+=(sender,args)=>{if(!compare.IsVisible)preview(false);};
+            DockPanel.SetDock(compare,Dock.Right);header.Children.Add(compare);header.Children.Add(active);
+            stack.Children.Add(PresetsCard());
+
+            var controls=new StackPanel();
+            VisionLevel(controls,"Vibrance",Look.MinimumVibrance,Look.MaximumVibrance,current.Saturation,v=>current.Saturation=v,"%",RefreshColorPresets);
+            var care=new DockPanel {Margin=new Thickness(0,12,0,4)};
+            var warmth=new Border {Width=21,Height=21,CornerRadius=new CornerRadius(7),VerticalAlignment=VerticalAlignment.Center,
+                Background=new SolidColorBrush(WarmSwatch(current.Red))};
+            DockPanel.SetDock(warmth,Dock.Right);care.Children.Add(warmth);
+            var eyeTitle=Text("Eye Care",19,true);eyeTitle.Margin=new Thickness(0);care.Children.Add(eyeTitle);
+            controls.Children.Add(care);
+            VisionLevel(controls,"Red Filter",0,100,current.Red,v=>{current.Red=v;warmth.Background=new SolidColorBrush(WarmSwatch(v));},"%",RefreshColorPresets);
+            VisionLevel(controls,"Screen Dim",0,85,current.Dim,v=>current.Dim=v,"%",RefreshColorPresets);
+            var correction=new StackPanel();
+            var title=Text("Color Blindness",19,true);title.Margin=new Thickness(0,0,0,12);correction.Children.Add(title);
+            var chips=new UniformGrid {Columns=2,Margin=new Thickness(0,0,-8,4)};
+            foreach(string value in new[]{"Normal","Protanopia","Deuteranopia","Tritanopia"})
             {
-                comparing=false;
-                UpdateEffects();
-            };
-            header.Children.Add(compare);
-            stack.Children.Add(header);
-
-            stack.Children.Add(MonitorCards("Video",new Thickness(0,26,0,16)));
-
-            // The look controls on the left; quick looks and eye breaks fill the space on the right.
-            var main = new StackPanel();
-            var aside = new StackPanel();
-            // Vibrance and the quick looks on one row; Eye Care and Color Blindness on the next, in the same two columns, so Eye Care lines up under Vibrance.
-            var mainLow = new StackPanel();
-            var asideLow = new StackPanel();
-            stack.Children.Add(ResponsiveColumns(main, aside, 1.3));
-            stack.Children.Add(ResponsiveColumns(mainLow, asideLow, 1.3));
-            aside.Children.Add(PresetsCard());
-
-            var vibrance = Section("Vibrance", "");
-            main.Children.Add(vibrance);
-            AddSlider(vibrance, "Vibrance", Look.MinimumVibrance, Look.MaximumVibrance, current.Saturation, value => current.Saturation = value, "%");
-
-            var scale = new Grid { Margin = new Thickness(13, 0, 13, 0) };
-            for (int step = 0; step < 3; step++)
-            {
-                var tick = Text(step==0?"100% · Neutral":step==2?"300%":(100 + step * 100).ToString() + "%", 13);
-                tick.Foreground = Muted;
-                tick.HorizontalAlignment = step == 0 ? HorizontalAlignment.Left
-                    : step == 1 ? HorizontalAlignment.Center : HorizontalAlignment.Right;
-                scale.Children.Add(tick);
-            }
-            vibrance.Children.Add(scale);
-            var care = VideoCard("Eye Care", "EyeCare");
-            mainLow.Children.Add(care);
-            AddSlider(care, "Red Filter", 0, 100, current.Red, value => current.Red = value, "%");
-            AddSlider(care, "Screen Dim", 0, 85, current.Dim, value => current.Dim = value, "%");
-            AddScreenShareToggle(care);
-            var vision = Section("Color Blindness", "");
-            asideLow.Children.Add(vision);
-            vision.Content.Margin=new Thickness(20,15,20,15);
-            vision.Children.Clear();
-            var visionRow=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
-            var visionTitle=IconLabel("Vision","Color Blindness",16,true);
-            visionTitle.Margin=new Thickness(0,0,0,10);
-            visionRow.Children.Add(visionTitle);
-            var chips = new WrapPanel();
-            foreach (string value in new[] { "Normal", "Protanopia", "Deuteranopia", "Tritanopia" })
-            {
-                string choice = value;
-                var chip = Action(value, () =>
-                {
-                    current.Vision = choice;
-                    UpdateLookChoices();
-                    Changed();
+                string choice=value;
+                var chip=Action(value,()=>{
+                    current.Vision=choice;UpdateLookChoices();Changed();
                 });
-                chip.Tag=value;chip.Padding=new Thickness(10,9,10,9);chip.FontSize=12;
-                chip.ToolTip=value=="Normal"?"No color correction":value=="Protanopia"?"Protanopia (red-blind): colors that look alike to you, like red and green, are pulled apart. A display aid, not a medical correction.":value=="Deuteranopia"?"Deuteranopia (green-blind): colors that look alike to you, like red and green, are pulled apart. A display aid, not a medical correction.":"Tritanopia (blue-blind): colors that look alike to you, like blue and green, are pulled apart. A display aid, not a medical correction.";
-                StyleChoice(chip,value==current.Vision);
-                visionChoices.Add(chip);
-                chips.Children.Add(chip);
+                SetupVisionOption(chip,value,value==current.Vision);
+                chip.Margin=new Thickness(0,0,8,8);chip.Height=42;
+                visionChoices.Add(chip);chips.Children.Add(chip);
             }
-            visionRow.Children.Add(chips);vision.Children.Add(visionRow);
-            // Below the choices, how strong the aid is: appears once one is chosen.
-            visionStrengthBox=new StackPanel {Margin=new Thickness(0,4,0,0)};
-            AddSlider(visionStrengthBox,"Vision strength",0,100,current.VisionStrength,value=>current.VisionStrength=value,"%");
-            vision.Children.Add(visionStrengthBox);
-            visionStrengthBox.Visibility=StateStore.CanonicalVision(current.Vision)=="Normal"?Visibility.Collapsed:Visibility.Visible;
+            correction.Children.Add(chips);
+            var spectrum=new UniformGrid {Rows=1,Height=32,Margin=new Thickness(0,6,-4,10)};
+            foreach(string hex in new[]{"#F55463","#FF8D44","#FFCF45","#A5DA55","#45D28C","#35CFCA","#43B1FF","#5677ED","#9669ED","#DE67CD"})
+                spectrum.Children.Add(new Border {Background=new SolidColorBrush(ParseColor(hex,Colors.White)),CornerRadius=new CornerRadius(5),Margin=new Thickness(0,0,4,0)});
+            correction.Children.Add(spectrum);
+            visionStrengthBox=new StackPanel();
+            VisionLevel(visionStrengthBox,"Vision strength",0,100,current.VisionStrength,v=>current.VisionStrength=v,"%");
+            correction.Children.Add(visionStrengthBox);
+            UpdateColorMode();
+            stack.Children.Add(ResponsiveColumns(SettingsSurface(controls),SettingsSurface(correction)));
 
             if (File.Exists(Path.Combine(StateStore.Folder, "software-recovery.xml")))
             {
@@ -193,30 +194,16 @@ namespace Lucent
             button.SetResourceReference(Control.BackgroundProperty,active?"AdaptiveSelectionBrush":"AdaptiveControlBrush");
             button.Content=(active?"✓  ":"")+(string)button.Tag;
         }
-        static StackPanel IconLabel(string glyph,string title,double size,bool bold=false)
+        Border SettingsSurface(FrameworkElement body,double vertical=16)
         {
-            var row=new StackPanel {Orientation=Orientation.Horizontal,VerticalAlignment=VerticalAlignment.Center};
-            row.Children.Add(Art.Icon(glyph,size+2));
-            row.Children.Add(new TextBlock {Text=title,FontSize=Math.Max(12,size),FontWeight=bold?FontWeights.Bold:FontWeights.Medium,VerticalAlignment=VerticalAlignment.Center});
-            return row;
+            body.Margin=new Thickness(20,vertical,20,vertical);
+            return new Border {CornerRadius=new CornerRadius(16),Background=cardSurface,Child=Design.Glass(body,16)};
         }
-        SectionPanel VideoCard(string title,string glyph,FrameworkElement accessory=null)
+        void UpdateColorMode()
         {
-            var card=Section(title,"");
-            var header=new DockPanel {Margin=new Thickness(0,0,0,12)};
-            if(accessory!=null)
-            {
-                accessory.Margin=new Thickness(5,0,0,0);DockPanel.SetDock(accessory,Dock.Right);header.Children.Add(accessory);
-                header.SizeChanged+=(sender,args)=>
-                {
-                    bool compact=args.NewSize.Width<290;
-                    DockPanel.SetDock(accessory,compact?Dock.Bottom:Dock.Right);
-                    accessory.Margin=compact?new Thickness(0,10,0,0):new Thickness(5,0,0,0);
-                };
-            }
-            header.Children.Add(IconLabel(glyph,title,20,true));
-            card.Children.RemoveAt(0);card.Children.Insert(0,header);
-            return card;
+            bool enabled=StateStore.CanonicalVision(current.Vision)!="Normal";
+            if(visionStrengthBox!=null){visionStrengthBox.IsEnabled=enabled;visionStrengthBox.Opacity=enabled?1:.45;}
+            foreach(var chip in visionChoices)StyleVisionChoice(chip,Equals(chip.Tag,current.Vision));
         }
     }
 }

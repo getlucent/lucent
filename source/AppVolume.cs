@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 
@@ -75,7 +76,7 @@ namespace Lucent
             return imagePath!=null&&key.Length>=6&&imagePath.ToLowerInvariant().Contains(key);
         }
         // Calls use once for every session of the playing app. Returns how many sessions matched; nothing changes when none do.
-        static int Each(string source,Func<SessionVolume,bool> use)
+        static int Each(string source,Func<SessionVolume,SessionInfo,bool> use)
         {
             string key=Key(source);
             if(key==null)return 0;
@@ -109,7 +110,7 @@ namespace Lucent
                             try{using(var process=Process.GetProcessById((int)pid))name=process.ProcessName;}catch(Exception){}
                             try{path=ResolutionSwitcher.ProcessIdentity.ImagePath((int)pid);}catch(Exception){}
                             if(!Belongs(key,name,path))continue;
-                            if(use((SessionVolume)session))matched++;
+                            if(use((SessionVolume)session,info))matched++;
                         }
                         catch(Exception){}
                         finally{if(session!=null)try{Marshal.ReleaseComObject(session);}catch(Exception){}}
@@ -124,11 +125,39 @@ namespace Lucent
             }
             return matched;
         }
+        // Keep separate levels for apps with multiple audio streams. A restarted app has
+        // new instance IDs, so a game ending cannot overwrite the new session's volume.
+        internal static Action TemporaryLevel(string source,float target)
+        {
+            var previous=new Dictionary<string,float>();
+            Each(source,(volume,info)=>
+            {
+                string id;float before;
+                if(info.GetSessionInstanceIdentifier(out id)<0||string.IsNullOrEmpty(id)||volume.GetMasterVolume(out before)<0)return false;
+                Guid context=Origin;
+                if(volume.SetMasterVolume(target,ref context)<0)return false;
+                previous[id]=before;
+                return true;
+            });
+            return ()=>
+            {
+                if(previous.Count==0)return;
+                Each(source,(volume,info)=>
+                {
+                    string id;float level,before;
+                    if(info.GetSessionInstanceIdentifier(out id)<0||!previous.TryGetValue(id,out before))return false;
+                    if(volume.GetMasterVolume(out level)<0||Math.Abs(level-target)>.001)return false;
+                    Guid context=Origin;
+                    return volume.SetMasterVolume(before,ref context)>=0;
+                });
+                previous.Clear();
+            };
+        }
         // The loudest level among the app's sessions, and whether all of them are muted. False when the app has no audio session yet.
         public static bool TryGet(string source,out float level,out bool muted)
         {
             float best=0;bool allMuted=true;
-            int found=Each(source,volume=>
+            int found=Each(source,(volume,info)=>
             {
                 float read;bool mute;
                 if(volume.GetMasterVolume(out read)<0||volume.GetMute(out mute)<0)return false;
@@ -142,11 +171,11 @@ namespace Lucent
         public static bool TrySet(string source,float level)
         {
             float clamped=Math.Max(0,Math.Min(1,level));
-            return Each(source,volume=>{Guid context=Origin;return volume.SetMasterVolume(clamped,ref context)>=0;})>0;
+            return Each(source,(volume,info)=>{Guid context=Origin;return volume.SetMasterVolume(clamped,ref context)>=0;})>0;
         }
         public static bool TryMute(string source,bool muted)
         {
-            return Each(source,volume=>{Guid context=Origin;return volume.SetMute(muted,ref context)>=0;})>0;
+            return Each(source,(volume,info)=>{Guid context=Origin;return volume.SetMute(muted,ref context)>=0;})>0;
         }
     }
 }

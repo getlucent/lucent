@@ -1,5 +1,12 @@
 @echo off
 setlocal
+pushd "%~dp0..\source" || exit /b 1
+call :run %*
+set "RESULT=%ERRORLEVEL%"
+popd
+exit /b %RESULT%
+
+:run
 set "FRAME=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
 rem Takes the pictures of the app for the project page (real covers, rounded see-through corners).
 rem Usage: test-readme-shots.cmd <covers folder> <output folder>

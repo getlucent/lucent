@@ -43,7 +43,8 @@ namespace Lucent
         {
             try
             {
-                using(var process=Process.Start(new ProcessStartInfo("schtasks.exe","/run /tn \"Lucent Sensors\""){CreateNoWindow=true,UseShellExecute=false,WindowStyle=ProcessWindowStyle.Hidden}))return process!=null;
+                using(var process=Process.Start(new ProcessStartInfo("schtasks.exe","/run /tn \"Lucent Sensors\""){CreateNoWindow=true,UseShellExecute=false,WindowStyle=ProcessWindowStyle.Hidden}))
+                    return process!=null&&process.WaitForExit(3000)&&process.ExitCode==0;
             }
             catch(Exception){return false;}
         }
@@ -78,7 +79,7 @@ namespace Lucent
                 catch(TimeoutException)
                 {
                     // Nobody is serving yet: ask for the helper to be started, but not more than twice a minute.
-                    if(DateTime.UtcNow>=nextLaunch){nextLaunch=DateTime.UtcNow.AddSeconds(30);Launch();}
+                    if(DateTime.UtcNow>=nextLaunch){nextLaunch=Launch()?DateTime.UtcNow.AddSeconds(30):DateTime.MaxValue;}
                 }
                 catch(System.IO.IOException){}
                 catch(UnauthorizedAccessException){}
@@ -169,37 +170,92 @@ namespace Lucent
             ReadGraphics(snapshot);
             return snapshot;
         }
-        // The temperature Windows itself shares: the thermal-zone counter, in kelvin. Laptops and many boards have it; many desktops do not.
-        // Reading a processor's own sensor directly takes a kernel driver and administrator rights, which is how other tools do it. Lucent does
-        // not install drivers (anti-cheat treats them as a risk), so where Windows shares nothing, no processor temperature is shown.
+        // Use the processor's package sensor. A generic ACPI zone can be a
+        // motherboard or chassis reading and must not be labelled CPU.
         SensorLink sensors;
         double ReadHeat()
         {
-            double windows=ReadWindowsHeat();
-            if(windows>0)return windows;
-            if(!SensorLink.Installed)return -1;
-            if(sensors==null)sensors=new SensorLink();
-            return sensors.Read();
-        }
-        double ReadWindowsHeat()
-        {
-            try
+            double shared=SharedHeat();
+            if(shared>0)return shared;
+            if(heat==null&&!heatTried)
             {
-                if(!heatTried)
+                heatTried=true;
+                try
                 {
-                    heatTried=true;
                     if(PerformanceCounterCategory.Exists("Thermal Zone Information"))
                     {
                         var names=new PerformanceCounterCategory("Thermal Zone Information").GetInstanceNames();
-                        if(names.Length>0)heat=new PerformanceCounter("Thermal Zone Information","Temperature",names[0],true);
+                        var cpu=names.FirstOrDefault(n=>System.Text.RegularExpressions.Regex.IsMatch(n,@"(?:^|[\\._ ])(?:CPU|PROCESSOR)\d*(?:$|[\\._ ])",System.Text.RegularExpressions.RegexOptions.IgnoreCase));
+                        if(cpu!=null)heat=new PerformanceCounter("Thermal Zone Information","Temperature",cpu,true);
                     }
                 }
-                if(heat==null)return -1;
-                double celsius=heat.NextValue()-273.15;
-                return celsius>5&&celsius<130?celsius:-1;
+                catch(Exception){}
             }
-            catch(Exception){heat=null;return -1;}
-        }        void ReadGraphics(SystemSnapshot snapshot)
+            if(heat!=null)
+            {
+                try{double c=heat.NextValue()-273.15;if(c>5&&c<130)return c;}
+                catch(Exception){heat.Dispose();heat=null;}
+            }
+            if(!SensorLink.Installed)return -1;
+            if(sensors==null)sensors=new SensorLink();
+            double reading=sensors.Read();
+            return reading>=5&&reading<=130?reading:-1;
+        }
+
+        // HWiNFO SM2 is optional. Release the mapping each time so closing
+        // the provider removes its data immediately. No driver or elevation.
+        internal static double SharedHeat()
+        {
+            try
+            {
+                using(var map=System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(
+                    @"Global\HWiNFO_SENS_SM2",System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read))
+                using(var view=map.CreateViewAccessor(0,0,System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read))
+                    return PackageHeat(view,DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
+            catch(Exception){return -1;}
+        }
+        static string ReadLabel(System.IO.MemoryMappedFiles.MemoryMappedViewAccessor view,long at,int length)
+        {
+            var bytes=new byte[length];
+            view.ReadArray(at,bytes,0,length);
+            int end=Array.IndexOf(bytes,(byte)0);
+            return Encoding.ASCII.GetString(bytes,0,end<0?length:end).Trim();
+        }
+        internal static double PackageHeat(System.IO.MemoryMappedFiles.MemoryMappedViewAccessor view,long now)
+        {
+            if(view.Capacity<48||view.ReadUInt32(0)!=0x48576953)return -1;
+            int time=12;
+            long stamp=view.ReadInt64(time);
+            if(stamp<now-15||stamp>now+2){time=16;stamp=view.ReadInt64(time);}
+            if(stamp<now-15||stamp>now+2)return -1;
+            long sensors=view.ReadUInt32(time+8),stride=view.ReadUInt32(time+12),count=view.ReadUInt32(time+16);
+            long start=view.ReadUInt32(time+20),size=view.ReadUInt32(time+24),total=view.ReadUInt32(time+28);
+            if(count>4096||stride<264||stride>4096||total>16384||size<316||size>4096||
+                sensors<time+32||start<sensors+stride*count||start+size*total>view.Capacity)return -1;
+            double best=-1;int rank=99;
+            for(long i=0;i<total;i++)
+            {
+                long row=start+size*i;
+                if(view.ReadUInt32(row)!=1)continue;
+                uint group=view.ReadUInt32(row+4);
+                if(group>=count)continue;
+                string label=ReadLabel(view,row+12,128);
+                int priority=label.Equals("CPU (Tctl/Tdie)",StringComparison.OrdinalIgnoreCase)?0:
+                    label.Equals("CPU Package",StringComparison.OrdinalIgnoreCase)?1:
+                    label.Equals("CPU (Tdie)",StringComparison.OrdinalIgnoreCase)?2:
+                    label.Equals("Core Max",StringComparison.OrdinalIgnoreCase)?3:99;
+                if(priority>=rank||!ReadLabel(view,sensors+stride*group+8,128).StartsWith("CPU",StringComparison.OrdinalIgnoreCase))continue;
+                string unit=ReadLabel(view,row+268,16);
+                double value=view.ReadDouble(row+(time==12?284:288));
+                if(unit.EndsWith("F",StringComparison.OrdinalIgnoreCase))value=(value-32)*5/9;
+                else if(!unit.EndsWith("C",StringComparison.OrdinalIgnoreCase))continue;
+                if(value>=5&&value<=130){rank=priority;best=value;}
+                if(rank==0)break;
+            }
+            return view.ReadInt64(time)==stamp?best:-1;
+        }
+        void ReadGraphics(SystemSnapshot snapshot)
         {
             try
             {
@@ -277,6 +333,13 @@ namespace Lucent
             dial.Width=dial.Height=Size;dial.Shown=()=>Shown;
             Children.Add(dial);
             Children.Add(value);
+        }
+        // Slider readouts follow the pointer immediately. High settings aren't warnings.
+        internal void SetControl(double fraction,string text)
+        {
+            value.Text=text;
+            dial.Ink=Color.FromRgb(245,245,247);
+            Shown=Math.Max(0,Math.Min(1,fraction));
         }
         // fraction is 0 to 1; a negative one shows an empty circle with a dash.
         public void Set(double fraction,string text)

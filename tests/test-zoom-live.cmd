@@ -1,5 +1,12 @@
 @echo off
 setlocal
+pushd "%~dp0..\source" || exit /b 1
+call :run %*
+set "RESULT=%ERRORLEVEL%"
+popd
+exit /b %RESULT%
+
+:run
 set "FRAME=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
 rem Runs the real zoom overlay on a display that is not the primary one, over a test picture. Skips when there is only one display.
 rem It never touches the primary display or the pointer. Built with the app's manifest so display sizes are the real ones.

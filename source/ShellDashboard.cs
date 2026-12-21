@@ -28,7 +28,10 @@ namespace Lucent
             // The game.
             var gameIcon=new Image {Width=52,Height=52,Stretch=Stretch.Uniform};
             RenderOptions.SetBitmapScalingMode(gameIcon,BitmapScalingMode.HighQuality);
-            var gameMark=EmptyArt.Asleep(50);
+            var gameMark=new System.Windows.Shapes.Path {
+                Data=Geometry.Parse("M2,3 H6 V21 H2 Z M10,3 H14 V21 H10 Z M17,4 L21,3 25,20 21,21 Z"),
+                Stroke=Brushes.White,Opacity=.76,StrokeThickness=1.65,StrokeLineJoin=PenLineJoin.Round,
+                Width=32,Height=28,Stretch=Stretch.Uniform,IsHitTestVisible=false};
             var gameFace=new Grid {Width=72,Height=72};
             gameFace.Children.Add(new Border {CornerRadius=new CornerRadius(16),Background=DashIdle});
             gameMark.HorizontalAlignment=HorizontalAlignment.Center;gameMark.VerticalAlignment=VerticalAlignment.Center;
@@ -58,7 +61,7 @@ namespace Lucent
                 SetText(gameTitle,game?playingNow:"No game running");
                 double today=game?preferences.Playtime.Where(d=>d.Date==DateTime.Today.ToString("yyyy-MM-dd",System.Globalization.CultureInfo.InvariantCulture)&&string.Equals(d.Game,playingNow,StringComparison.OrdinalIgnoreCase)).Sum(d=>d.Minutes):0;
                 string where=playingOnPlayStation?"On PlayStation":"Playing now";
-                SetText(gameDetail,game?(today>=1?(playingOnPlayStation?"On PlayStation, ":"")+PlayLength(today)+" today":where):"Lucent notices when one starts");
+                SetText(gameDetail,game?(today>=1?(playingOnPlayStation?"On PlayStation, ":"")+PlayLength(today)+" today":where):"Waiting for a game");
                 if(playingProgram!=shownProgram)
                 {
                     shownProgram=playingProgram;gameIcon.Source=null;gameMark.Visibility=Visibility.Visible;

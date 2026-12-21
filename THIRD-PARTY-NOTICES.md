@@ -24,4 +24,4 @@ Lucent preview photographs from Unsplash (https://unsplash.com/license)
 - Display — https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05
 - Scaling — https://images.unsplash.com/photo-1464822759023-fed622ff2c3b
 
-Sound Radar preview uses a user-supplied VALORANT screenshot. VALORANT and its artwork belong to Riot Games.
+Night Vision uses a user-supplied nighttime screenshot. Sound Radar uses a user-supplied VALORANT screenshot. VALORANT and its artwork belong to Riot Games.

@@ -1,5 +1,12 @@
 @echo off
 setlocal
+pushd "%~dp0..\source" || exit /b 1
+call :run %*
+set "RESULT=%ERRORLEVEL%"
+popd
+exit /b %RESULT%
+
+:run
 set "FRAME=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
 rem Opens and closes the lyrics of the real mini player at several window sizes and measures how steadily the screen is redrawn. Arguments: primary, shots <folder>.
 rem Usage: test-glass-live.cmd [folder for the pictures]

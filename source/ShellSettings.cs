@@ -12,7 +12,7 @@ namespace Lucent
         SectionPanel SettingsSection(string name){var section=Section(name,"",true);settingsSections[name]=section;return section;}
         Border SettingsGroup(StackPanel content)
         {
-            return new Border{Background=settingsGroupSurface,CornerRadius=new CornerRadius(15),Padding=new Thickness(16,9,16,9),Margin=new Thickness(0,2,0,16),Child=content};
+            return new Border{Background=settingsGroupSurface,BorderBrush=new SolidColorBrush(Color.FromArgb(18,255,255,255)),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(15),Padding=new Thickness(16,9,16,9),Margin=new Thickness(0,2,0,16),Child=content};
         }
         FrameworkElement SettingsRow(string label,string description,FrameworkElement control=null)
         {
@@ -21,7 +21,7 @@ namespace Lucent
             grid.ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
             var copy=new StackPanel {VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,4,18,4)};
             copy.Children.Add(new TextBlock{Text=label,FontSize=14,FontWeight=FontWeights.SemiBold,Foreground=Brushes.White,TextWrapping=TextWrapping.Wrap});
-            if(!string.IsNullOrEmpty(description))copy.Children.Add(new TextBlock{Text=description,FontSize=13,FontWeight=FontWeights.Medium,Foreground=new SolidColorBrush(Color.FromRgb(137,137,140)),Margin=new Thickness(0,4,0,0),TextWrapping=TextWrapping.Wrap,LineHeight=18});
+            if(!string.IsNullOrEmpty(description))copy.Children.Add(new TextBlock{Text=description,FontSize=13,FontWeight=FontWeights.Medium,Foreground=new SolidColorBrush(Color.FromRgb(182,182,185)),Margin=new Thickness(0,4,0,0),TextWrapping=TextWrapping.Wrap,LineHeight=18});
             grid.Children.Add(copy);
             if(control!=null)
             {
@@ -55,40 +55,32 @@ namespace Lucent
         FrameworkElement PolishedSettingsPage()
         {
             var appearance=SettingsSection("Appearance");var theme=new StackPanel();
-            theme.Children.Add(SettingsSwitch("Media controls","The player bar, the mini player and the player for what is playing on your PC, and the colors of the music in the app. Off, Lucent does not read what is playing at all.",preferences.MediaControls,v=>
+            theme.Children.Add(SettingsSwitch("Media controls","Show playback controls and artwork. Turn this off to stop Lucent reading your media sessions.",preferences.MediaControls,v=>
             {
                 preferences.MediaControls=v;
                 ApplyMediaControls();
                 SaveSoon();
             }));
-            theme.Children.Add(SettingsSwitch("Compact mode","Tighter spacing and smaller headings, so more fits on a small screen.",preferences.Compact,v=>
-            {
-                preferences.Compact=v;
-                ApplyCompact();
-                SaveSoon();
-            }));
-            // The Vice switch only appears from December 1st (before that the theme is simply on).
-            if(SunsetIsSetting)theme.Children.Add(SettingsSwitch("Vice Sunset theme","A tribute to the GTA VI launch: the Vice logo and app icon, and a Vice City sunset behind the app while nothing is playing.",SunsetWanted,SetSunsetWanted));
             theme.Children.Add(SettingsSwitch("Adaptive colors","Blend colors from the current artwork into the interface.",preferences.AdaptiveTheme,v=>
             {
                 preferences.AdaptiveTheme=v;
                 UpdateAmbientColor();
                 SaveSoon();
             }));
-            theme.Children.Add(SettingsSwitch("Animated background","Let the colors of the artwork drift slowly behind the app while something is playing.",preferences.AnimatedBackground,v=>
+            theme.Children.Add(SettingsSwitch("Animated background","Let the artwork colors drift during playback.",preferences.AnimatedBackground,v=>
             {
                 preferences.AnimatedBackground=v;
                 UpdateFlowBackdrop();
                 SaveSoon();
             }));
-            theme.Children.Add(SettingsSwitch("Glass","The player bar at the bottom is see-through and blurs the page behind it. Off, it is a plain colored bar and the page ends where it begins.",preferences.Glass,v=>
+            theme.Children.Add(SettingsSwitch("Glass","Blur the page behind the player bar. Turn this off for a solid bar below the page.",preferences.Glass,v=>
             {
                 preferences.Glass=v;
                 ApplyGlass();
                 SaveSoon();
             }));
-            theme.Children.Add(SettingsSwitch("Artist pictures","Show the artist\u2019s picture beside their name in the player and the player bar. Finding it sends the artist\u2019s name to Deezer\u2019s public search, so it stays off until you switch it on.",preferences.ArtistPictures,v=>{preferences.ArtistPictures=v;ArtistPictures.Enabled=()=>preferences.ArtistPictures;bigPlayerView.RefreshArtistPicture();playerBar.RefreshArtistPicture();SaveSoon();}));
-            theme.Children.Add(SettingsSwitch("Performance mode","Turns off almost everything that is only for show: the colors of the music in the interface, the moving colors behind the app, the mini player and the player, the glass of the player bar, the fades and glides (tabs, minimizing, hovering) and the motion of GIF backgrounds. Less to draw means less graphics card, processor and memory use while you play.",preferences.PerformanceMode,v=>
+            theme.Children.Add(SettingsSwitch("Artist pictures","Show artist photos beside track titles. Enabling this sends artist names to Deezer to find photos.",preferences.ArtistPictures,v=>{preferences.ArtistPictures=v;ArtistPictures.Enabled=()=>preferences.ArtistPictures;bigPlayerView.RefreshArtistPicture();playerBar.RefreshArtistPicture();SaveSoon();}));
+            theme.Children.Add(SettingsSwitch("Performance mode","Reduce GPU, CPU and memory use by disabling artwork colors, glass, animations and GIF playback.",preferences.PerformanceMode,v=>
             {
                 preferences.PerformanceMode=v;
                 UpdateFlowBackdrop();
@@ -96,6 +88,12 @@ namespace Lucent
                 ApplyGlass();
                 bigPlayerView.RefreshPerformance();
                 if(mediaPlayer!=null)mediaPlayer.RefreshFromPreferences();
+                SaveSoon();
+            }));
+            theme.Children.Add(SettingsSwitch("Show scrollbars","Drag the scrollbar to move through long pages without a mouse wheel.",preferences.ShowScrollbars,v=>
+            {
+                preferences.ShowScrollbars=v;
+                LucentScroller.SetVisible(v);
                 SaveSoon();
             }));
             appearance.Children.Add(SettingsGroup(theme));
@@ -146,6 +144,15 @@ namespace Lucent
             BindRow(shortcuts,"Next track",()=>preferences.NextKey,v=>preferences.NextKey=v,()=>SendMedia(0xB0));
             BindRow(shortcuts,"Previous track",()=>preferences.PreviousKey,v=>preferences.PreviousKey=v,()=>SendMedia(0xB1));
             ArrangeShortcutTiles(shortcuts);
+            var quick=new StackPanel();
+            quick.Children.Add(SettingsRow("Quick panel controls","Choose what appears when you open the panel over a game."));
+            quick.Children.Add(SettingsSwitch("Profile picker","Switch saved looks.",preferences.PanelProfiles,v=>{preferences.PanelProfiles=v;SaveSoon();}));
+            quick.Children.Add(SettingsSwitch("Vibrance","Adjust color strength.",preferences.PanelColor,v=>{preferences.PanelColor=v;SaveSoon();}));
+            quick.Children.Add(SettingsSwitch("Crosshair and Night Vision","Show both switches.",preferences.PanelTools,v=>{preferences.PanelTools=v;SaveSoon();}));
+            quick.Children.Add(SettingsSwitch("Window stretch","Choose a window, set its resolution and start or stop stretching.",preferences.PanelStretch,v=>{preferences.PanelStretch=v;SaveSoon();}));
+            quick.Children.Add(SettingsSwitch("Volume mixer","System, music and Discord when available.",preferences.PanelMixer,v=>{preferences.PanelMixer=v;SaveSoon();}));
+            quick.Children.Add(SettingsSwitch("Now playing","Show the song and playback controls.",preferences.PanelPlayer,v=>{preferences.PanelPlayer=v;SaveSoon();}));
+            shortcuts.Children.Add(SettingsGroup(quick));
             var overlay=SettingsSection("Mini Player");
             var player=new StackPanel();
             var open=Action("Open mini player",MediaPopup);
@@ -191,7 +198,7 @@ namespace Lucent
             };
             overlay.Children.Add(SettingsGroup(feel));
             var lyricsLook=new StackPanel();
-            lyricsLook.Children.Add(SettingsSwitch("Word by word","The line being sung lights up word by word. Most songs only have a time for each line, so the words follow the pace of the line.",preferences.WordLyrics,v=>{preferences.WordLyrics=v;SaveSoon();}));
+            lyricsLook.Children.Add(SettingsSwitch("Word by word","Highlights each word when the lyrics include word timing. Other synchronized lyrics highlight one line at a time.",preferences.WordLyrics,v=>{preferences.WordLyrics=v;SaveSoon();}));
             lyricsLook.Children.Add(SettingsSwitch("Center lyrics","Center each lyric line instead of lining them up on the left.",preferences.MiniCenterLyrics,v=>
             {
                 preferences.MiniCenterLyrics=v;
@@ -264,7 +271,7 @@ namespace Lucent
             {
                 if(limiter!=null)limiter.Limit=(float)threshold.Value;
             };
-            general.Children.Add(SettingsGroup(sound));
+            SettingsSection("Audio").Children.Add(SettingsGroup(sound));
             var about=SettingsSection("About");
             about.Children.Add(AboutCard());
             var backgrounds=SettingsSection("Backgrounds");
@@ -348,7 +355,8 @@ namespace Lucent
             tiles.Children.Add(AboutTile("About","Report a bug","Opens the issues page on GitHub","https://github.com/"+Updates.DefaultSource+"/issues"));
             tiles.Children.Add(AboutTile("Folder","App folder","Where Lucent is installed",AppDomain.CurrentDomain.BaseDirectory));
             tiles.Children.Add(AboutTile("Folder","Settings folder","Your saved settings and profiles",StateStore.Folder));
-            tiles.Children.Add(AboutTile("Document","Font license","The license of the fonts Lucent uses",System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"fonts","LICENSE.txt")));
+            tiles.Children.Add(AboutTile("Document","Third-party notices","Artwork, fonts and other credits","https://github.com/"+Updates.DefaultSource+"/blob/main/THIRD-PARTY-NOTICES.md"));
+            tiles.Children.Add(AboutTile("Document","Font license","The license of the fonts Lucent uses",System.IO.Path.Combine(Lucent.Entry.AssetDirectory,"fonts","LICENSE.txt")));
             tiles.SizeChanged+=(s,e)=>
             {
                 int across=e.NewSize.Width>620?3:2;

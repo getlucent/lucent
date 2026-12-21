@@ -32,20 +32,21 @@ namespace Lucent
             var row=new DockPanel {Margin=new Thickness(0,6,0,6)};
             var label=Text(caption??name,13);
             label.VerticalAlignment=VerticalAlignment.Center;
-            var field=Action(BindText(get()),()=>{});
+            Func<string> showKey=()=>name=="Quick panel"&&get()==0?"Bind key":BindText(get());
+            var field=Action(showKey(),()=>{});
             System.Windows.Automation.AutomationProperties.SetName(field,name+" shortcut");
             // The same shortcut can appear on two pages; both must show the current key.
             List<Button> shown;
             if(!shortcutFields.TryGetValue(name,out shown))shortcutFields[name]=shown=new List<Button>();
             shown.Add(field);
-            Action showAll=()=>{foreach(var other in shown)other.Content=BindText(get());};
+            Action showAll=()=>{foreach(var other in shown)other.Content=showKey();};
             DockPanel.SetDock(field,Dock.Right);
             row.Children.Add(field);
             row.Children.Add(label);
 
             bool capturing=false;
             field.Click+=(s,e)=>{capturing=true;field.Content="Press key or Esc to clear…";field.Focus();};
-            field.LostKeyboardFocus+=(s,e)=>{capturing=false;field.Content=BindText(get());};
+            field.LostKeyboardFocus+=(s,e)=>{capturing=false;field.Content=showKey();};
             field.PreviewKeyDown+=(s,e)=>
             {
                 if(!capturing)return;
@@ -165,13 +166,44 @@ namespace Lucent
         }
         // The bind is watched by polling, so it works for mouse buttons as well as keys: Hold zooms while it is down, Toggle on each new press.
         bool zoomBindWasDown;
+        IntPtr zoomGameWindow;
+        bool IsZoomGame(IntPtr window)
+        {
+            if(window==IntPtr.Zero)return false;
+            uint pid=StretchTargets.ForegroundProcessId();
+            if(pid==0)return false;
+            string path=StretchTargets.ProgramPath(pid);
+            if(!string.IsNullOrEmpty(path))
+                return LibraryEntries().Any(g=>string.Equals(g.Executable,path,StringComparison.OrdinalIgnoreCase));
+            // Some protected games expose only their process name.
+            try
+            {
+                using(var process=Process.GetProcessById((int)pid))
+                {
+                    string name=process.ProcessName+".exe";
+                    return LibraryEntries().Any(g=>string.Equals(Path.GetFileName(g.Executable),name,StringComparison.OrdinalIgnoreCase));
+                }
+            }
+            catch(ArgumentException){return false;}
+            catch(InvalidOperationException){return false;}
+            catch(System.ComponentModel.Win32Exception){return false;}
+        }
         // The bind is also watched from a thread of its own, every few milliseconds, and the app's own thread is told the moment the key goes down or up.
         // The timer on the app's own thread only runs when that thread is free, so while the app was busy (drawing, animating, a game taking the PC) a press
         // could wait a noticeable time before zoom started.
         System.Threading.Timer zoomEdgeTimer;bool zoomEdgeDown;
         void StartZoomPolling()
         {
-            if(TestMode||preferences.ZoomBind==0)return;
+            if(TestMode)return;
+            if(!preferences.ZoomShortcutEnabled||preferences.ZoomBind==0)
+            {
+                zoomHoldTimer.Stop();
+                if(zoomEdgeTimer!=null){zoomEdgeTimer.Dispose();zoomEdgeTimer=null;}
+                zoomEdgeDown=false;
+                return;
+            }
+            // Populate the game list even if Games has never been opened.
+            if(preferences.ZoomGamesOnly)ScanGames(false);
             if(!zoomHoldTimer.IsEnabled)zoomHoldTimer.Start();
             if(zoomEdgeTimer!=null)return;
             zoomEdgeTimer=new System.Threading.Timer(state=>
@@ -186,18 +218,34 @@ namespace Lucent
         }
         void PollZoomBind()
         {
-            if(capturingZoomHold||preferences.ZoomBind==0)return;
-            bool down=IsHoldBindingDown(preferences.ZoomBind);
+            if(capturingZoomHold||!preferences.ZoomShortcutEnabled||preferences.ZoomBind==0)return;
+            HandleZoomBind(IsHoldBindingDown(preferences.ZoomBind));
+        }
+        void HandleZoomBind(bool down)
+        {
+            if(!preferences.ZoomShortcutEnabled)return;
             if(waitHoldRelease){if(!down)waitHoldRelease=false;zoomBindWasDown=down;return;}
-            if(preferences.HoldMouse5Zoom)
-            {
-                if(!preferences.RiskAccepted)return;
-                if(down&&!zoomHoldActive){zoomHoldActive=true;zoomFromButton=false;StartZoomLevel();zoomed=true;Count(c=>c.ZoomUses++);UpdateEffects();}
-                else if(!down&&zoomHoldActive){zoomHoldActive=false;zoomed=false;UpdateEffects();}
-            }
-            else if(down&&!zoomBindWasDown)ToggleZoom();
+            bool pressed=down&&!zoomBindWasDown;
             zoomBindWasDown=down;
-        }        string BindText(int key)
+            if(zoomed)
+            {
+                if((preferences.ZoomGamesOnly&&StretchTargets.Front()!=zoomGameWindow)||(zoomHoldActive?!down:pressed))
+                {
+                    zoomGameWindow=IntPtr.Zero;
+                    zoomHoldActive=false;zoomed=false;UpdateEffects();
+                }
+                return;
+            }
+            // Only a new press can start zoom. Holding the key across Alt-Tab
+            // must never activate it in a different window.
+            if(!pressed)return;
+            var front=preferences.ZoomGamesOnly?StretchTargets.Front():IntPtr.Zero;
+            if(preferences.ZoomGamesOnly&&(!IsZoomGame(front)||front!=StretchTargets.Front()))return;
+            zoomGameWindow=front;
+            zoomHoldActive=preferences.HoldMouse5Zoom;
+            ToggleZoom();
+        }
+        string BindText(int key)
         {
             if(key==1)return "Left mouse";
             if(key==2)return "Right mouse";

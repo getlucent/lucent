@@ -8,9 +8,33 @@ using System.Windows.Media.Animation;
 
 namespace Lucent
 {
+    // Hand WPF a local-space clip once. Its geometry can then move without
+    // re-arranging the children or depending on the bounds of blurred artwork.
+    internal class RevealBorder:Border
+    {
+        RectangleGeometry reveal;
+        internal RectangleGeometry Reveal
+        {
+            get{return reveal;}
+            set
+            {
+                if(reveal==value)return;
+                reveal=value;
+                // Collapsed elements skip arrange. Release the old visual clip
+                // immediately so it cannot survive into the next opening.
+                VisualClip=value;
+                InvalidateArrange();
+            }
+        }
+        protected override Geometry GetLayoutClip(Size slot)
+        {
+            return reveal??base.GetLayoutClip(slot);
+        }
+    }
+
     // The now-playing bar along the bottom of the main window: cover and track on the left, the controls and a
     // seekable progress bar in the middle, the volume, and room on the right for the player buttons, which stay where they are.
-    internal sealed class PlayerBar:Border
+    internal sealed class PlayerBar:RevealBorder
     {
         // The bar is centered on the player buttons: 9 pixels below the page area's bottom edge, with 10 pixels between it and the page.
         // BarBottom: the bar floats this far above the window's bottom edge, so its whole rim shows (it used to sit 7 px past the edge, which cut the bottom of the glass off).
@@ -210,26 +234,29 @@ namespace Lucent
                 }
                 catch(InvalidOperationException){}
             }
-        }        internal void SetOpen(bool show)
+        }
+        internal void SetOpen(bool show)
         {
             if(show==open)return;
             open=show;
+            Rect? current=Reveal==null?(Rect?)null:Reveal.Rect;
+            ShrinksIntoPill=false;Shrunk=null;
             var ease=new CubicEase {EasingMode=EasingMode.EaseOut};
             if(show)
             {
                 // A close may have left the bar in the pill's shape while it faded; opening starts from the whole bar (or regrows it from the pill below).
-                Clip=null;
+                Reveal=null;
                 Visibility=Visibility.Visible;
                 // Out of the player buttons' glass: the bar starts as that small pill and widens into the whole bottom.
                 Rect? from=null;
-                if(GrowFrom!=null&&GrowFrom()!=null){UpdateLayout();from=GrowFrom();}
+                if(GrowFrom!=null&&!Design.Instant){if(!IsArrangeValid)UpdateLayout();from=GrowFrom();}
                 if(from!=null&&ActualWidth>0)
                 {
                     // Like Apple's morphs: the glass springs open from the pill (a soft spring that settles without a wobble), and what is on the bar
                     // follows a beat later, fading in as it eases a few pixels into place, so the shape leads and the content arrives as it settles.
                     slide.BeginAnimation(TranslateTransform.YProperty,null);slide.Y=0;
                     BeginAnimation(OpacityProperty,null);Opacity=1;
-                    Grow(from.Value,new Rect(0,0,ActualWidth,ActualHeight),430,new SpringEase(.92,1.05),null);
+                    Grow(current??from.Value,new Rect(0,0,ActualWidth,ActualHeight),430,new SpringEase(.92,1.05),null);
                     // The content waits hidden and a little to the right from the very first frame (a delayed animation would show it as it is until it starts,
                     // which made it flash on and then vanish), then fades in and glides into place as the glass settles.
                     var appear=new DoubleAnimationUsingKeyFrames {FillBehavior=FillBehavior.HoldEnd};
@@ -257,12 +284,12 @@ namespace Lucent
             if(into!=null&&ActualWidth>0)
             {
                 // The reverse: what is on the bar fades out first, then the glass draws back into the pill with no bounce and melts into it.
-                barContent.BeginAnimation(OpacityProperty,Smooth(new DoubleAnimation(1,0,TimeSpan.FromMilliseconds(110)){FillBehavior=FillBehavior.HoldEnd,EasingFunction=new SineEase{EasingMode=EasingMode.EaseInOut}}));
-                contentShift.BeginAnimation(TranslateTransform.XProperty,Smooth(new DoubleAnimation(0,14,TimeSpan.FromMilliseconds(140)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseIn}}));
+                barContent.BeginAnimation(OpacityProperty,Smooth(new DoubleAnimation(barContent.Opacity,0,TimeSpan.FromMilliseconds(110)){FillBehavior=FillBehavior.HoldEnd,EasingFunction=new SineEase{EasingMode=EasingMode.EaseInOut}}));
+                contentShift.BeginAnimation(TranslateTransform.XProperty,Smooth(new DoubleAnimation(contentShift.X,14,TimeSpan.FromMilliseconds(140)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseIn}}));
                 // The bar stays solid all the way down to exactly the pill's shape, then the pill takes over in the same frame (no fade, so no moment
                 // where neither shows and no box of the pill inside the bar).
                 ShrinksIntoPill=true;
-                Grow(new Rect(0,0,ActualWidth,ActualHeight),into.Value,320,new SpringEase(1,1.1),()=>
+                Grow(current??new Rect(0,0,ActualWidth,ActualHeight),into.Value,320,new SpringEase(1,1.1),()=>
                 {
                     ShrinksIntoPill=false;
                     if(open)return;
@@ -273,7 +300,7 @@ namespace Lucent
                     handOver.Completed+=(s,e)=>
                     {
                         if(open)return;
-                        Visibility=Visibility.Collapsed;Clip=null;
+                        Visibility=Visibility.Collapsed;Reveal=null;
                         barContent.BeginAnimation(OpacityProperty,null);barContent.Opacity=1;
                         contentShift.BeginAnimation(TranslateTransform.XProperty,null);contentShift.X=0;
                     };
@@ -281,6 +308,7 @@ namespace Lucent
                 },30,true);
                 return;
             }
+            Reveal=null;
             var fade=new DoubleAnimation(Opacity,0,TimeSpan.FromMilliseconds(170));
             fade.Completed+=(s,e)=>{if(!open)Visibility=Visibility.Collapsed;};
             BeginAnimation(OpacityProperty,fade);
@@ -291,6 +319,23 @@ namespace Lucent
         [System.Runtime.InteropServices.DllImport("user32.dll")]static extern int ReleaseDC(IntPtr window,IntPtr dc);
         [System.Runtime.InteropServices.DllImport("gdi32.dll")]static extern int GetDeviceCaps(IntPtr dc,int index);
         static int screenRate;
+        [System.Runtime.InteropServices.DllImport("user32.dll")]static extern IntPtr MonitorFromWindow(IntPtr window,uint flags);
+        static IntPtr rateMonitor;
+        internal static void FollowDisplay(Window owner,bool force=false)
+        {
+            var handle=new System.Windows.Interop.WindowInteropHelper(owner).Handle;
+            if(handle==IntPtr.Zero)return;
+            var monitor=MonitorFromWindow(handle,2);
+            if(!force&&monitor==rateMonitor)return;
+            try
+            {
+                var device=System.Windows.Forms.Screen.FromHandle(handle).DeviceName;
+                var mode=ResolutionSwitcher.DisplayService.GetCurrentMode(device);
+                if(mode==null||mode.Frequency<2)return;
+                rateMonitor=monitor;screenRate=Math.Max(60,Math.Min(500,mode.Frequency));
+            }
+            catch(Exception){rateMonitor=IntPtr.Zero;}
+        }
         internal static int ScreenRate
         {
             get
@@ -312,14 +357,19 @@ namespace Lucent
         // Shows only the part of the bar inside a rounded rectangle that moves from one shape to another, then shows the whole bar again.
         Grid barContent;
         readonly TranslateTransform contentShift=new TranslateTransform();
+        internal static DrawingBrush RevealMask(RectangleGeometry shape,Size size)
+        {
+            return new DrawingBrush(new GeometryDrawing(Brushes.White,null,shape)){
+                ViewboxUnits=BrushMappingMode.Absolute,Viewbox=new Rect(size),Stretch=Stretch.Fill};
+        }
         void Grow(Rect from,Rect to,int milliseconds,IEasingFunction ease,Action done,int delay=0,bool keepShape=false)
         {
             var shape=new RectangleGeometry(from,10,10);
-            Clip=shape;
+            Reveal=shape;
             var span=TimeSpan.FromMilliseconds(milliseconds);
             var move=Smooth(new RectAnimation(from,to,span){EasingFunction=ease,BeginTime=TimeSpan.FromMilliseconds(delay)});
             // Growing ends showing the whole bar again; shrinking can keep the pill shape (keepShape) while the bar fades into the pill.
-            move.Completed+=(s,e)=>{if(!keepShape&&ReferenceEquals(Clip,shape))Clip=null;if(done!=null)done();};
+            move.Completed+=(s,e)=>{if(!ReferenceEquals(Reveal,shape))return;if(!keepShape)Reveal=null;if(done!=null)done();};
             shape.BeginAnimation(RectangleGeometry.RectProperty,move);
             double r0=from.Width<to.Width?10:14,r1=from.Width<to.Width?14:10;
             shape.BeginAnimation(RectangleGeometry.RadiusXProperty,Smooth(new DoubleAnimation(r0,r1,span){BeginTime=move.BeginTime}));

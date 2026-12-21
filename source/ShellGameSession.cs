@@ -34,7 +34,7 @@ namespace Lucent
         }
         void UpdateSessionWatch()
         {
-            bool want=!TestMode&&(preferences.SessionOn||gameSession!=null);
+            bool want=!TestMode&&!closing&&(preferences.SessionOn||gameSession!=null||(preferences.Profiles.Any(p=>p.BoostMode=="Custom"&&!string.IsNullOrEmpty(p.Executable))));
             if(want&&sessionWatch==null){sessionWatch=new DispatcherTimer {Interval=TimeSpan.FromSeconds(3)};sessionWatch.Tick+=async(s,e)=>await SessionTick();}
             if(sessionWatch!=null){if(want)sessionWatch.Start();else sessionWatch.Stop();}
         }
@@ -52,7 +52,9 @@ namespace Lucent
                     sessionMisses=0;
                     if(sessionHeld!=null&&string.Equals(sessionHeld,game.Executable??game.Name,StringComparison.OrdinalIgnoreCase))return;
                     sessionHeld=null;
-                    if(gameSession==null&&preferences.SessionOn)await StartGameSession(game.Name,game.Executable);
+                    if(gameSession!=null&&!string.Equals(gameSession.Executable,game.Executable,StringComparison.OrdinalIgnoreCase))
+                        await EndGameSession(null);
+                    if(!closing&&gameSession==null&&GameProfile.WantsSession(SessionProfile(game.Executable),preferences.SessionOn))await StartGameSession(game.Name,game.Executable);
                     return;
                 }
                 sessionHeld=null;
@@ -61,15 +63,25 @@ namespace Lucent
             }
             finally{sessionTicking=false;}
         }
+        GameProfile SessionProfile(string path)
+        {
+            return string.IsNullOrEmpty(path)?null:preferences.Profiles.FirstOrDefault(p=>string.Equals(p.Executable,path,StringComparison.OrdinalIgnoreCase));
+        }
         internal async Task StartGameSession(string name,string executable)
         {
             if(gameSession!=null||sessionBusy||TestMode)return;
             sessionBusy=true;
             var state=new GameSessionState {Active=true,Started=DateTime.Now,Game=name,Executable=executable};
+            Guid plan=preferences.SessionPlan;
             bool power=preferences.SessionPower,clean=preferences.SessionCleanRam;
             var chosen=preferences.SessionCloseApps.ToList();var excluded=preferences.BoostExclusions.ToArray();
+            var profile=SessionProfile(executable);
+            if(profile!=null&&profile.BoostMode=="Custom")
+            {
+                plan=Guid.Empty;power=profile.FastPower;clean=profile.FreeMemory;chosen.Clear();
+            }
             var done=new List<string>();
-            try{await Task.Run(()=>PrepareSession(state,power,clean,chosen,excluded,done));}
+            try{await Task.Run(()=>PrepareSession(state,power,clean,chosen,excluded,done,plan));}
             catch(Exception error){done.Add(error.Message);}
             gameSession=state;sessionBusy=false;sessionMisses=0;
             sessionNote="In a game session: "+name+(done.Count>0?" · "+string.Join(" · ",done.ToArray()):"");
@@ -77,24 +89,21 @@ namespace Lucent
             if(preferences.ProfileToast)GameToast.Show("Game session: "+name,done.Count>0?string.Join("  ·  ",done.ToArray()):"Ready to play",executable);
         }
         // Off the UI thread, each change saved in the session first.
-        void PrepareSession(GameSessionState state,bool power,bool clean,List<string> chosen,string[] excluded,List<string> done)
+        void PrepareSession(GameSessionState state,bool power,bool clean,List<string> chosen,string[] excluded,List<string> done,Guid plan)
         {
             state.Save(StateStore.Folder);
             if(power)
             {
                 var plans=PowerPlans.List();Guid active=PowerPlans.Active();
-                var current=plans.FirstOrDefault(p=>p.Id==active)??new PowerPlans.Plan {Id=active,Name=PowerPlans.NameOf(active)};
-                if(PowerPlans.IsFast(current))done.Add(current.Name);
+                var target=PowerPlans.Resolve(plans,plan);
+                if(target==null)done.Add(plan==Guid.Empty?"no fast power plan on this PC":"selected power plan unavailable");
+                else if(active==Guid.Empty)done.Add("could not read current power plan");
+                else if(active==target.Id)done.Add(target.Name);
                 else
                 {
-                    var fastest=PowerPlans.Fastest(plans);
-                    if(fastest==null)done.Add("no fast power plan on this PC");
-                    else
-                    {
-                        state.PowerBefore=active.ToString();state.PowerSet=fastest.Id.ToString();state.PowerChanged=true;state.Save(StateStore.Folder);
-                        if(PowerPlans.SetActive(fastest.Id))done.Add(fastest.Name);
-                        else{state.PowerChanged=false;state.Save(StateStore.Folder);done.Add("the power plan could not be changed");}
-                    }
+                    state.PowerBefore=active.ToString();state.PowerSet=target.Id.ToString();state.PowerChanged=true;state.Save(StateStore.Folder);
+                    if(PowerPlans.SetActive(target.Id))done.Add(target.Name);
+                    else{state.PowerChanged=false;state.Save(StateStore.Folder);done.Add("the power plan could not be changed");}
                 }
             }
             var close=GameLaunchers.ToClose(chosen,state.Executable);
@@ -149,32 +158,80 @@ namespace Lucent
         static readonly string[] SessionCommonApps={"discord","spotify","medal","steam","epic","brave","chrome","edge","firefox","opera","onedrive","overwolf","xbox","teams","wallpaper","obs","telegram","whatsapp","dropbox","googledrive","adobe","blitz","nvidia-overlay","steelseries-ui","icue"};
         FrameworkElement GameSessionCard()
         {
-            var card=Section("Game session","When a game starts, Lucent gets your PC ready, and puts things back when the game closes.");
-            var on=Toggle("Get my PC ready when a game starts",preferences.SessionOn,value=>{preferences.SessionOn=value;SaveSoon();UpdateSessionWatch();RefreshSessionCard();});
-            card.Children.Add(on);
-            var options=new StackPanel {Margin=new Thickness(18,0,0,0)};card.Children.Add(options);
-            var power=Toggle("Use the fastest power plan while I play",preferences.SessionPower,value=>{preferences.SessionPower=value;SaveSoon();RefreshSessionCard();});
-            var powerNote=Text("",12);powerNote.Foreground=Muted;powerNote.Margin=new Thickness(0,-6,0,6);powerNote.TextWrapping=TextWrapping.Wrap;
-            var ram=Toggle("Free memory when the game starts",preferences.SessionCleanRam,value=>{preferences.SessionCleanRam=value;SaveSoon();});
-            options.Children.Add(power);options.Children.Add(powerNote);options.Children.Add(ram);
-            var closeTitle=Text("Close these apps when a game starts",13,true);closeTitle.Margin=new Thickness(0,10,0,2);options.Children.Add(closeTitle);
-            var closeNote=Text("Launchers your game needs (Steam, Epic, Riot and the like) always stay open while it runs.",12);closeNote.Foreground=Muted;closeNote.TextWrapping=TextWrapping.Wrap;options.Children.Add(closeNote);
-            var apps=new WrapPanel {Margin=new Thickness(0,6,0,2)};options.Children.Add(apps);
-            var reopen=Toggle("Reopen them when the game closes",preferences.SessionReopen,value=>{preferences.SessionReopen=value;SaveSoon();});
-            options.Children.Add(reopen);
-            var status=Text("",12);status.Foreground=Muted;status.TextWrapping=TextWrapping.Wrap;status.Margin=new Thickness(0,8,0,4);card.Children.Add(status);
-            var end=Action("End session now",async()=>{var state=gameSession;if(state!=null)sessionHeld=state.Executable??state.Game;await EndGameSession(null);});
-            System.Windows.Automation.AutomationProperties.SetName(end,"End game session");
-            card.Children.Add(end);
+            var card=new StackPanel();
+            var automaticPanel=new StackPanel();
+            var on=ProfileSwitch(automaticPanel,"Start a session automatically",preferences.SessionOn,value=>{
+                preferences.SessionOn=value;UpdateSessionWatch();RefreshSessionCard();
+            });
+            on.ContentTemplate=VisionTitle("Automatic game sessions",19);
+            on.Height=32;
+            var sessionPanel=SettingsSurface(automaticPanel);
+            sessionPanel.Margin=new Thickness(0,0,0,14);card.Children.Add(sessionPanel);
+            var performance=new StackPanel();
+            var background=new StackPanel();
+            card.Children.Add(ResponsiveColumns(SettingsSurface(performance),SettingsSurface(background)));
+            var heading=Text("Performance",19,true);heading.Margin=new Thickness(0,0,0,10);
+            performance.Children.Add(heading);
+            var planPicker=ProfilePicker("Game session power plan");
+            planPicker.Margin=new Thickness(0,5,0,4);
+            var planTitle=Text("Power plan",14,true);planTitle.Margin=new Thickness(0,6,0,0);
+            performance.Children.Add(planTitle);performance.Children.Add(planPicker);
+            List<PowerPlans.Plan> plans=null;
+            Action<List<PowerPlans.Plan>> fillPlans=available=>
+            {
+                plans=null;
+                var names=new List<string>{"Keep current","Fastest available"};
+                names.AddRange(available.Select(p=>p.Name));
+                int index=!preferences.SessionPower?0:preferences.SessionPlan==Guid.Empty?1:
+                    available.FindIndex(p=>p.Id==preferences.SessionPlan)+2;
+                if(preferences.SessionPower&&preferences.SessionPlan!=Guid.Empty&&index==1)
+                {
+                    index=names.Count;names.Add("Saved plan unavailable");
+                }
+                planPicker.ItemsSource=names;planPicker.SelectedIndex=index;plans=available;
+            };
+            planPicker.SelectionChanged+=(s,e)=>
+            {
+                int index=planPicker.SelectedIndex;
+                if(plans==null||index<0||index>=plans.Count+2)return;
+                preferences.SessionPower=index!=0;
+                preferences.SessionPlan=index<2?Guid.Empty:plans[index-2].Id;
+                SaveSoon();RefreshSessionCard();
+            };
+            fillPlans(PowerPlans.List());
+            planPicker.DropDownOpened+=(s,e)=>fillPlans(PowerPlans.List());
+            ProfileSwitch(performance,"Free memory at launch",preferences.SessionCleanRam,value=>preferences.SessionCleanRam=value);
+            var powerNote=Text("",12);powerNote.Foreground=Muted;powerNote.Margin=new Thickness(0,6,0,4);
+            performance.Children.Add(powerNote);
 
-            var running=new HashSet<string>(StringComparer.OrdinalIgnoreCase);string planNow=null;
+            var closeTitle=Text("Close apps at launch",19,true);closeTitle.Margin=new Thickness(0,0,0,10);background.Children.Add(closeTitle);
+            ProfileSwitch(background,"Reopen apps when the game closes",preferences.SessionReopen,value=>preferences.SessionReopen=value);
+            var closeNote=Text("Select apps to close. Required launchers stay open.",12);
+            closeNote.Foreground=Muted;closeNote.Margin=new Thickness(0,2,0,8);
+            background.Children.Add(closeNote);
+            var apps=new WrapPanel();
+            background.Children.Add(apps);
+
+            // A custom profile can be active even with automatic sessions off.
+            var footer=new DockPanel {Margin=new Thickness(0,4,0,0)};
+            var end=Action("End session now",async()=>{var state=gameSession;if(state!=null)sessionHeld=state.Executable??state.Game;await EndGameSession(null);});
+            end.Margin=new Thickness(14,0,0,0);
+            System.Windows.Automation.AutomationProperties.SetName(end,"End game session");
+            DockPanel.SetDock(end,Dock.Right);footer.Children.Add(end);
+            var status=Text("",12);status.Foreground=Muted;status.Margin=new Thickness(0);status.VerticalAlignment=VerticalAlignment.Center;
+            footer.Children.Add(status);automaticPanel.Children.Add(footer);
+
+            var running=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             Action refresh=null;
             refresh=()=>
             {
                 on.IsChecked=preferences.SessionOn;
-                options.IsEnabled=preferences.SessionOn;options.Opacity=preferences.SessionOn?1:.5;
-                powerNote.Text=planNow==null?"":"Now: "+planNow+(gameSession!=null&&gameSession.PowerChanged?" (for this game)":"");
-                powerNote.Visibility=planNow==null?Visibility.Collapsed:Visibility.Visible;
+                var automatic=PowerPlans.Fastest(plans);
+                var chosenPlan=plans.FirstOrDefault(p=>p.Id==preferences.SessionPlan);
+                powerNote.Text=!preferences.SessionPower?"Windows keeps its current plan.":
+                    preferences.SessionPlan==Guid.Empty?(automatic==null?"No performance plan installed.":"Next session · "+automatic.Name):
+                    chosenPlan==null?"Saved plan unavailable":"Next session · "+chosenPlan.Name;
+                powerNote.Visibility=powerNote.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
                 apps.Children.Clear();
                 var shown=SessionCommonApps.Where(id=>running.Contains(id)||preferences.SessionCloseApps.Contains(id,StringComparer.OrdinalIgnoreCase))
                     .Select(id=>BackgroundAppBoost.Catalog.FirstOrDefault(d=>d.Id.Equals(id,StringComparison.OrdinalIgnoreCase))).Where(d=>d!=null).ToList();
@@ -187,32 +244,35 @@ namespace Lucent
                         else preferences.SessionCloseApps.Add(app.Id);
                         SaveSoon();RefreshSessionCard();
                     });
-                    chip.Background=chosen?selectionSurface:optionSurface;chip.ToolTip=app.Reason;
+                    chip.FontSize=12;chip.Padding=new Thickness(11,6,11,6);chip.MinHeight=30;chip.Margin=new Thickness(0,0,6,6);
+                    chip.Background=chosen?System.Windows.Media.Brushes.White:optionSurface;
+                    chip.Foreground=chosen?System.Windows.Media.Brushes.Black:System.Windows.Media.Brushes.White;
+                    System.Windows.Automation.AutomationProperties.SetHelpText(chip,app.Reason);
                     System.Windows.Automation.AutomationProperties.SetName(chip,"Close "+app.DisplayName+" for games");
                     apps.Children.Add(chip);
                 }
-                if(shown.Count==0){var none=Text("None of the usual background apps is running right now.",12);none.Foreground=Muted;apps.Children.Add(none);}
+                if(shown.Count==0){var none=Text("No eligible apps running",13);none.Foreground=Muted;none.Margin=new Thickness(0,16,0,10);apps.Children.Add(none);}
                 end.Visibility=gameSession!=null?Visibility.Visible:Visibility.Collapsed;end.IsEnabled=!sessionBusy;
                 string text=sessionNote;
                 if(gameSession!=null&&text==null)text="In a game session: "+gameSession.Game;
-                if(text==null)text=preferences.SessionOn?(string.IsNullOrEmpty(playingNow)?"Waiting for a game.":"Ready: the next game you start gets a session."):"Off.";
+                if(text==null)text=preferences.SessionOn?(string.IsNullOrEmpty(playingNow)?"Waiting for a game.":"Ready for the next game."):"Turn on to use these settings when a game starts.";
                 status.Text=text;
             };
             sessionCardRefresh=refresh;
             refresh();
-            // which of the apps are running, and the power plan now (read off the UI thread)
+            // which of the apps are running (read off the UI thread)
             if(!TestMode)
                 Task.Run(()=>
                 {
                     var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     foreach(var p in Process.GetProcesses()){try{names.Add(p.ProcessName);}catch(Exception){}finally{p.Dispose();}}
                     var found=BackgroundAppBoost.Catalog.Where(d=>d.ProcessNames.Any(names.Contains)).Select(d=>d.Id).ToList();
-                    string plan=null;try{plan=PowerPlans.NameOf(PowerPlans.Active());}catch(Exception){}
-                    return Tuple.Create(found,plan);
+
+                    return found;
                 }).ContinueWith(t=>
                 {
                     if(t.Status!=TaskStatus.RanToCompletion)return;
-                    Dispatcher.BeginInvoke(new Action(()=>{running.Clear();running.UnionWith(t.Result.Item1);planNow=t.Result.Item2;refresh();}));
+                    Dispatcher.BeginInvoke(new Action(()=>{running.Clear();running.UnionWith(t.Result);refresh();}));
                 });
             return card;
         }

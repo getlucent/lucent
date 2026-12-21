@@ -123,7 +123,9 @@ namespace Lucent
             try{return candidate.GetPlaybackInfo().PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;}
             catch(Exception){return false;}
         }
-        public async Task<MediaTrack> Read()
+        public Task<MediaTrack> Read(){return ReadWithPreview(null);}
+        // A visible transport can paint the title and playback state before the app supplies artwork.
+        internal async Task<MediaTrack> ReadWithPreview(Action<MediaTrack> preview)
         {
             if(manager==null)manager=await Finish(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
             var current=PickSession();
@@ -135,6 +137,14 @@ namespace Lucent
             var timeline=current.GetTimelineProperties();
             startOffset=timeline.StartTime.TotalSeconds;
             string key=current.SourceAppUserModelId+"|"+metadata.Title+"|"+metadata.Artist;
+            MediaTrack early=null;
+            if(preview!=null)
+            {
+                early=new MediaTrack {Title=metadata.Title,Artist=metadata.Artist,Source=current.SourceAppUserModelId,
+                    Playing=playback.PlaybackStatus==GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing,
+                    Artwork=key==artworkKey?artwork:null};
+                preview(early);
+            }
             // Some media apps publish the new thumbnail after the metadata event.
             // Refresh it independently and preserve the byte array when unchanged.
             // Decoding a thumbnail every refresh is wasteful, so re-read it often only
@@ -143,6 +153,7 @@ namespace Lucent
             bool readArtwork=key!=artworkKey||now-artworkChanged<TimeSpan.FromSeconds(3)||now-artworkRead>=TimeSpan.FromSeconds(2);
             byte[] fresh=readArtwork?null:artwork;
             if(readArtwork&&metadata.Thumbnail!=null)
+            try
             {
                 artworkRead=now;
                 using(var stream=await Finish(metadata.Thumbnail.OpenReadAsync()))
@@ -157,10 +168,11 @@ namespace Lucent
                     }
                 }
             }
+            catch(Exception){fresh=key==artworkKey?artwork:null;}
             var latest=await Finish(current.TryGetMediaPropertiesAsync());
             string latestKey=current.SourceAppUserModelId+"|"+latest.Title+"|"+latest.Artist;
             // The track changed during this read. Keep showing the last one until the next read, rather than "nothing".
-            if(latestKey!=key||PickSession()!=current)return lastTrack;
+            if(latestKey!=key||PickSession()!=current)return early??lastTrack;
             if(key!=artworkKey||!SameArtwork(artwork,fresh))artwork=fresh;
             artworkKey=key;
             var controls=playback.Controls;

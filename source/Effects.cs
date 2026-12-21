@@ -41,6 +41,25 @@ namespace Lucent
             for(int i=0;i<5;i++)for(int j=0;j<5;j++)for(int k=0;k<5;k++)m[i*5+j]+=a[i*5+k]*b[k*5+j];
             return m;
         }
+        internal static float[] TintFor(string color)
+        {
+            switch(color)
+            {
+                case "Green":return new[]{.12f,1f,.12f};
+                case "Amber":return new[]{1f,.65f,.08f};
+                case "Cyan":return new[]{.1f,1f,1f};
+                default:return new[]{1f,1f,1f};
+            }
+        }
+
+        // Same transfer function as the Vision shader. No constant pedestal.
+        internal static double SmartShadow(double value,double strength,double black)
+        {
+            if(strength<=0||value<=0)return value;
+            double raised=Math.Pow(value,1/(1+1.8*strength));
+            double floor=black*.2;
+            return Math.Max(0,(value+(raised-value)*(1-value*value)-floor)/(1-floor));
+        }
         public static float[] Build(Look look)
         {
             float s=(float)Math.Max(0,Math.Min(3,look.Saturation/100)),red=(float)Math.Max(0,Math.Min(1,look.Red/100)),dim=(float)(1-Math.Max(0,Math.Min(.85,look.Dim/100)));
@@ -75,12 +94,13 @@ namespace Lucent
             float aid=(float)Math.Max(0,Math.Min(1,look.VisionStrength/100));
             if(fix!=null)for(int i=0;i<3;i++)for(int j=0;j<3;j++)vision[i*5+j]=(i==j?1f:0f)+(fix[i*3+j]-(i==j?1f:0f))*aid;
             m=Multiply(m,vision);
-            // Night Vision is done on the GPU overlay (Smart shadows), so the display matrix leaves it alone.
             float[] brightness=Identity();brightness[0]=brightness[6]=brightness[12]=dim;return Multiply(m,brightness);
         }
         public static bool Equal(float[] a,float[] b)
         {
-            return a!=null&&b!=null&&a.Length==b.Length&&a.Zip(b,(x,y)=>Math.Abs(x-y)<.0001f).All(x=>x);
+            if(a==null||b==null||a.Length!=b.Length)return false;
+            for(int i=0;i<a.Length;i++)if(!(Math.Abs(a[i]-b[i])<.0001f))return false;
+            return true;
         }
     }
     [Serializable] public class EffectJournal
@@ -146,7 +166,7 @@ namespace Lucent
                         journal.XApplied=zoom<=1?journal.XBefore:x;
                         journal.YApplied=zoom<=1?journal.YBefore:y;
                         StateStore.Write(path,journal);
-                        Check(MagSetFullscreenColorEffect(journal.Applied));
+                        if(!ColorMath.Equal(current,journal.Applied))Check(MagSetFullscreenColorEffect(journal.Applied));
                         Check(MagSetFullscreenTransform(journal.ZoomApplied,journal.XApplied,journal.YApplied));
                         writer.Write("applied");writer.Flush();
                     }
@@ -219,6 +239,7 @@ namespace Lucent
             {
                 next=look.Copy();
                 nextZoom=zoom;
+                Monitor.Pulse(gate);
                 if(pipe!=null)return;
                 pipe=new NamedPipeServerStream("lucent-effects-"+token,PipeDirection.InOut,1,PipeTransmissionMode.Byte,PipeOptions.Asynchronous);
             }
@@ -236,7 +257,7 @@ namespace Lucent
                 var writer=new BinaryWriter(pipe);
                 string answer=reader.ReadString();
                 if(answer!="ready")throw new InvalidOperationException(answer);
-                Look previous=null;bool previousZoom=false;
+                Look previous=null;bool previousZoom=false;float[] previousMatrix=null;
                 while(!disposed)
                 {
                     Look current;
@@ -249,9 +270,14 @@ namespace Lucent
                     if(current!=previous||zoom!=previousZoom)
                     {
                         float[] matrix=ColorMath.Build(current);
+                        if(previous!=null&&!zoom&&!previousZoom&&ColorMath.Equal(matrix,previousMatrix))
+                        {
+                            previous=current;
+                            continue;
+                        }
                         writer.Write(1);
                         foreach(float f in matrix)writer.Write(f);
-                        float factor=zoom?(float)Math.Max(1.5,Math.Min(4,current.Zoom)):1;
+                        float factor=zoom?(float)Math.Max(Look.MinimumZoom,Math.Min(Look.MaximumZoom,current.Zoom)):1;
                         var screen=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
                         writer.Write(factor);
                         writer.Write((int)(screen.Width*(1-1/factor)/2));
@@ -261,16 +287,19 @@ namespace Lucent
                         if(answer!="applied")throw new InvalidOperationException(answer);
                         if(previous==null&&Status!=null)Status("Display adjustments applied");
                         previous=current;
+                        previousMatrix=matrix;
                         previousZoom=zoom;
                         }
-                        Thread.Sleep(30);
+                        // Wake on the next change, including key release. Check under
+                        // the same lock so updates during a pipe write aren't lost.
+                        lock(gate)if(!disposed&&next==current)Monitor.Wait(gate,500);
                         }
                 writer.Write(2);writer.Flush();
             }catch(Exception e){if(!disposed&&Error!=null)Error(e.Message);}finally{try{pipe.Dispose();}catch{}}
         }
         public void Dispose()
         {
-            disposed=true;
+            lock(gate){disposed=true;Monitor.Pulse(gate);}
             try
             {
                 if(pipe!=null)pipe.Dispose();

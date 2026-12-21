@@ -2,13 +2,18 @@
 
 Get the [latest Windows installer](https://github.com/getlucent/lucent/releases/latest/download/Lucent-Setup.exe).
 
-## Lucent 1.0 (upcoming)
+## Lucent 1.0
+
+The public version numbers now start at 1.0. This release follows 1.226.1 and keeps the existing automatic update sequence.
 
 - Drag Home widgets into a new order. Each widget can still use half or full width.
-- Search the Crosshair Gallery and save a community preset in one click.
-- Compare Vision effects on an in-game panorama. Window stretch takes over capture while the stretched window is focused, and Zoom can resume when you switch away.
+- Night Vision lifts shadows without exaggerating blue tones. The Zoom switch enables your shortcut. Choose Hold or Toggle and scroll to adjust from 1.1× to 4×.
+- Fixed a Windows background throttling issue that delayed Night Vision frames in Rust. Sound Radar has its VALORANT preview again.
+- The top bar and music player now show custom GIF backgrounds through the glass.
+- Removed Color Pop. Window stretch takes over capture while the stretched window is focused, and Zoom can resume when you switch away.
 - Save a game's vibrance and monitor resolution. The optional Alt+Tab switch restores the previous monitor mode while you are out of the game.
-- Find Audio and Screen Sharing from their own categories in Settings.
+- Find Audio in its own category in Settings.
+- Removed the screen-sharing overlay after reports of reduced game frame rates.
 - Follow update progress with the animated download indicator.
 
 ## Lucent 1.226.1

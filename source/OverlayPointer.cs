@@ -7,7 +7,51 @@ using Forms=System.Windows.Forms;
 
 namespace Lucent
 {
-    // The mouse pointer, drawn by Lucent above the GPU overlay (Smart shadows, Color pop).
+    // Both overlays use desktop duplication and the same Windows cursor. Let Stretch finish a handoff before Zoom resumes.
+    internal sealed class DesktopOverlayAccess
+    {
+        internal static readonly DesktopOverlayAccess Shared=new DesktopOverlayAccess();
+        readonly object gate=new object();
+        object currentOwner,stretchOwner;
+
+        internal bool StretchActive {get{lock(gate)return stretchOwner!=null;}}
+
+        internal void SetStretch(object requester,bool active)
+        {
+            lock(gate)
+            {
+                if(active)stretchOwner=requester;
+                else if(ReferenceEquals(stretchOwner,requester))stretchOwner=null;
+            }
+        }
+
+        internal bool TryEnter(object requester)
+        {
+            lock(gate)
+            {
+                if(stretchOwner!=null&&!ReferenceEquals(stretchOwner,requester))return false;
+                if(currentOwner!=null)return ReferenceEquals(currentOwner,requester);
+                currentOwner=requester;
+                return true;
+            }
+        }
+
+        internal void Leave(object requester)
+        {
+            lock(gate)if(ReferenceEquals(currentOwner,requester))currentOwner=null;
+        }
+    }
+
+    internal static class DesktopOverlayShader
+    {
+        internal static byte[] Compile(string source,string entry,string profile)
+        {
+            using(var code=SharpDX.D3DCompiler.ShaderBytecode.Compile(source,entry,profile))
+                return code.Bytecode.Data;
+        }
+    }
+
+    // The mouse pointer, drawn by Lucent above the GPU overlay (Smart shadows).
     // While Windows' own color effects are on, Windows draws the pointer into the picture of the screen itself. The overlay shows that picture a
     // frame or two late, so a moving pointer showed twice: Windows' live one and a copy trailing behind it in the overlay. With the overlay up,
     // the system pointer is hidden (so it is not in the picture) and this small see-through window shows the same pointer where the mouse is now.
@@ -36,8 +80,8 @@ namespace Lucent
         sealed class Shape {public Bitmap Picture;public int HotX,HotY;}
         readonly Dictionary<IntPtr,Shape> shapes=new Dictionary<IntPtr,Shape>();
         IntPtr shown;Point placed=new Point(int.MinValue,0);bool showing;
-        // Where the pointer is drawn for where the mouse really is (window stretch draws it at its stretched place); null draws it where it is.
-        internal Func<Point,Point> Map;
+        Rectangle stretchSource,stretchOutput;
+        internal void SetStretchMap(Rectangle source,Rectangle output){stretchSource=source;stretchOutput=output;}
 
         public OverlayPointer()
         {
@@ -66,7 +110,11 @@ namespace Lucent
             Shape shape;
             if(!shapes.TryGetValue(info.Cursor,out shape)){shape=Make(info.Cursor);shapes[info.Cursor]=shape;}
             if(shape==null){Conceal();return;}
-            var where=Map==null?info.Where:Map(info.Where);
+            var where=info.Where;
+            if(stretchSource.Width>0&&stretchSource.Height>0)
+                where=new Point(
+                    stretchOutput.Left+(int)Math.Round((where.X-stretchSource.Left)*(double)stretchOutput.Width/stretchSource.Width),
+                    stretchOutput.Top+(int)Math.Round((where.Y-stretchSource.Top)*(double)stretchOutput.Height/stretchSource.Height));
             var at=new Point(where.X-shape.HotX,where.Y-shape.HotY);
             if(info.Cursor!=shown||!showing){Draw(shape.Picture,at);shown=info.Cursor;placed=at;}
             else if(at!=placed){SetWindowPos(Handle,new IntPtr(-1),at.X,at.Y,0,0,0x0001|0x0010);placed=at;}
@@ -140,7 +188,11 @@ namespace Lucent
         }
         protected override void Dispose(bool disposing)
         {
-            if(disposing)foreach(var shape in shapes.Values)if(shape!=null)shape.Picture.Dispose();
+            if(disposing)
+            {
+                Conceal();
+                foreach(var shape in shapes.Values)if(shape!=null)shape.Picture.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

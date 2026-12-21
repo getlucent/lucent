@@ -15,6 +15,7 @@ namespace Lucent
     // one tray notification per version. Nothing is downloaded or installed by Lucent itself; the notice opens the release page.
     internal sealed partial class Shell
     {
+#if !LUCENT_STABLE
         UpdateInfo updateInfo;
         readonly DispatcherTimer updateTimer=new DispatcherTimer {Interval=TimeSpan.FromHours(12)};
         TextBlock updateStatus,updateNotes;
@@ -24,6 +25,7 @@ namespace Lucent
         Grid updatePopup;bool updatePopupPending;
         internal bool UpdatePopupOpen {get{return updatePopup!=null;}}
 
+#endif
         // Setup (when it updates Lucent) asks a running Lucent to close by raising this signal; Lucent then exits normally, like Close Lucent in the tray.
         void ListenForQuit()
         {
@@ -43,13 +45,16 @@ namespace Lucent
         {
             if(TestMode)return;
             ListenForQuit();
+#if !LUCENT_STABLE
             Activated+=(s,e)=>ShowPendingUpdatePopup();
             var first=new DispatcherTimer {Interval=TimeSpan.FromSeconds(25)};
             first.Tick+=async(s,e)=>{first.Stop();await CheckForUpdates(false);};
             first.Start();
             updateTimer.Tick+=async(s,e)=>await CheckForUpdates(false);
             updateTimer.Start();
+#endif
         }
+#if !LUCENT_STABLE
         // manual is a click on "Check for updates": it always answers, in words. The quiet checks only speak up for a newer version.
         internal async Task CheckForUpdates(bool manual)
         {
@@ -73,7 +78,7 @@ namespace Lucent
             if(Updates.IsNewer(found,Updates.Current))
             {
                 updateInfo=found;
-                ShowUpdateText("Lucent "+Updates.Show(found.Latest)+" is available. You have "+Design.Version+".");
+                ShowUpdateText("Lucent "+found.DisplayVersion+" is available. You have "+Design.Version+".");
                 UpdateHome();
                 // A big window asks whether to update: once for each new version, and always after a click on "Check for updates".
                 if(manual||preferences.PopupVersion!=found.Tag){preferences.PopupVersion=found.Tag;SaveSoon();ShowUpdatePopup();}
@@ -81,9 +86,9 @@ namespace Lucent
                 if(manual||preferences.NotifiedVersion!=found.Tag)
                 {
                     preferences.NotifiedVersion=found.Tag;SaveSoon();
-                    SetStatus("A new version of Lucent is out: "+Updates.Show(found.Latest));
+                    SetStatus("A new version of Lucent is out: "+found.DisplayVersion);
                     if(!TestMode&&tray!=null)
-                        try{tray.ShowBalloonTip(7000,"Lucent update available","Version "+Updates.Show(found.Latest)+" is out. Open Lucent, then Settings and About, to get it.",System.Windows.Forms.ToolTipIcon.Info);}catch(Exception){}
+                        try{tray.ShowBalloonTip(7000,"Lucent update available","Version "+found.DisplayVersion+" is out. Open Lucent, then Settings and About, to get it.",System.Windows.Forms.ToolTipIcon.Info);}catch(Exception){}
                 }
             }
             else
@@ -107,12 +112,12 @@ namespace Lucent
             var mark=Art.Logo(34);mark.Margin=new Thickness(0,0,13,0);mark.VerticalAlignment=VerticalAlignment.Center;DockPanel.SetDock(mark,Dock.Left);head.Children.Add(mark);
             var titles=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
             titles.Children.Add(new TextBlock {Text="Update available",FontSize=18,FontWeight=FontWeights.Bold,Foreground=Brushes.White});
-            titles.Children.Add(new TextBlock {Text="Lucent "+Updates.Show(info.Latest)+" is ready. You have "+Design.Version+".",FontSize=13,Foreground=Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,0)});
+            titles.Children.Add(new TextBlock {Text="Lucent "+info.DisplayVersion+" is ready. You have "+Design.Version+".",FontSize=13,Foreground=Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,0)});
             head.Children.Add(titles);stack.Children.Add(head);
             if(!string.IsNullOrWhiteSpace(info.Notes))
                 // The notes scroll inside their box (wheel or keys), so all of them can be read without the popup growing past the window.
                 stack.Children.Add(new Border {Background=new SolidColorBrush(Color.FromRgb(36,36,38)),CornerRadius=new CornerRadius(12),Padding=new Thickness(14,10,6,10),Margin=new Thickness(0,0,0,12),
-                    Child=new ScrollViewer {MaxHeight=150,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,Padding=new Thickness(0,0,8,0),Content=new TextBlock {Text=info.Notes,FontSize=13,Foreground=Muted,TextWrapping=TextWrapping.Wrap}}});
+                    Child=new LucentScroller {MaxHeight=150,Padding=new Thickness(0,0,8,0),Content=new TextBlock {Text=info.Notes,FontSize=13,Foreground=Muted,TextWrapping=TextWrapping.Wrap}}});
             var status=new TextBlock {FontSize=13,Foreground=Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,0,0,10),Visibility=Visibility.Collapsed};
             var bar=new ProgressBar {Height=8,Minimum=0,Maximum=100,Margin=new Thickness(0,0,0,14),Visibility=Visibility.Collapsed};
             stack.Children.Add(status);stack.Children.Add(bar);
@@ -129,7 +134,7 @@ namespace Lucent
                 update.IsEnabled=false;later.IsEnabled=false;status.Visibility=Visibility.Visible;
                 if(!Updates.CanDownload(info.AssetUrl)){status.Text="Opening the download page…";OpenUpdatePage();HideUpdatePopup();return;}
                 bar.Visibility=Visibility.Visible;status.Text="Downloading…";
-                string path=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"Lucent-Setup-"+Updates.Show(info.Latest)+".exe");
+                string path=System.IO.Path.Combine(System.IO.Path.GetTempPath(),"Lucent-Setup-"+info.DisplayVersion+".exe");
                 string problem=null;
                 try
                 {
@@ -152,7 +157,7 @@ namespace Lucent
                 catch(Exception error){status.Text="Setup could not be opened: "+error.Message;update.IsEnabled=true;later.IsEnabled=true;return;}
                 ExitApp();
             };
-            var card=new Border {Width=380,Background=new SolidColorBrush(Color.FromRgb(28,28,30)),BorderBrush=new SolidColorBrush(Color.FromArgb(46,255,255,255)),BorderThickness=new Thickness(1),CornerRadius=new CornerRadius(18),Padding=new Thickness(20),
+            var card=new Border {Width=380,Background=new SolidColorBrush(Color.FromRgb(28,28,30)),CornerRadius=new CornerRadius(18),Padding=new Thickness(20),
                 HorizontalAlignment=HorizontalAlignment.Right,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,72,16,0),Child=stack,RenderTransformOrigin=new Point(1,0),RenderTransform=new ScaleTransform(.94,.94),
                 Effect=new System.Windows.Media.Effects.DropShadowEffect {BlurRadius=30,ShadowDepth=6,Opacity=.55,Color=Colors.Black}};
             layer.Children.Add(card);
@@ -181,7 +186,7 @@ namespace Lucent
             else if(updateInfo==null)updateStatus.Text=string.IsNullOrWhiteSpace(UpdateSource)?"Updates are not set up yet.":"Lucent checks for updates by itself.";
             bool newer=updateInfo!=null;
             updateOpen.Visibility=newer&&Updates.CanOpenRelease(updateInfo.Url)?Visibility.Visible:Visibility.Collapsed;
-            if(newer)updateOpen.Content="Get "+Updates.Show(updateInfo.Latest);
+            if(newer)updateOpen.Content="Get "+updateInfo.DisplayVersion;
             string notes=newer?updateInfo.Notes:"";
             bool longNotes=Updates.NotesPreview(notes)!=notes;
             updateNotes.Text=updateNotesOpen||!longNotes?notes:Updates.NotesPreview(notes);
@@ -196,12 +201,17 @@ namespace Lucent
             if(!TestMode)System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(updateInfo.Url){UseShellExecute=true});
             else lastLaunch=updateInfo.Url;
         }
+#endif
         // The Updates block of the About card.
         FrameworkElement UpdatesBlock()
         {
             var block=new StackPanel {Margin=new Thickness(0,0,0,22)};
             var title=new TextBlock {Text="Updates",FontSize=15,FontWeight=FontWeights.Bold,Margin=new Thickness(0,0,0,6)};
             block.Children.Add(title);
+#if LUCENT_STABLE
+            block.Children.Add(new TextBlock {Text="Lucent checks for signed updates each time it starts.",FontSize=13,TextWrapping=TextWrapping.Wrap,Foreground=Muted});
+            return block;
+#else
             updateStatus=new TextBlock {FontSize=13,TextWrapping=TextWrapping.Wrap,Foreground=Muted};
             block.Children.Add(updateStatus);
             updateNotes=new TextBlock {FontSize=12,TextWrapping=TextWrapping.Wrap,Foreground=Muted,Margin=new Thickness(0,8,0,0),Visibility=Visibility.Collapsed};
@@ -218,6 +228,7 @@ namespace Lucent
             block.Children.Add(Toggle("Check for updates automatically",preferences.CheckUpdates,v=>{preferences.CheckUpdates=v;SaveSoon();}));
             ShowUpdateText(null);
             return block;
+#endif
         }
     }
 }

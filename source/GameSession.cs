@@ -56,6 +56,10 @@ namespace Lucent
             return (name.Contains("ultimate")||name.Contains("high perf")||name.Contains("performance"))&&!name.Contains("saver")&&!name.Contains("balanced");
         }
         // The plan a session switches to: Ultimate Performance first, then High performance, then any other plan made for speed. Null when the PC has none.
+        internal static Plan Resolve(List<Plan> plans,Guid preferred)
+        {
+            return preferred==Guid.Empty?Fastest(plans):plans.FirstOrDefault(p=>p.Id==preferred);
+        }
         internal static Plan Fastest(List<Plan> plans)
         {
             return plans.FirstOrDefault(p=>p.Id==UltimatePerformance)

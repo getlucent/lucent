@@ -18,7 +18,12 @@ namespace Lucent
         readonly Ellipse handle=new Ellipse {Width=Handle,Height=Handle,Fill=Brushes.White,HorizontalAlignment=HorizontalAlignment.Left,VerticalAlignment=VerticalAlignment.Center,IsHitTestVisible=false,Opacity=0,RenderTransformOrigin=new Point(.5,.5)};
         readonly TranslateTransform handleMove=new TranslateTransform();
         readonly ScaleTransform handleScale=new ScaleTransform(.4,.4);
-        bool seekable,dragging;
+        bool seekable,dragging,alwaysShowHandle;
+        internal bool AlwaysShowHandle
+        {
+            get{return alwaysShowHandle;}
+            set{alwaysShowHandle=value;Grow(seekable&&(IsMouseOver||dragging));}
+        }
         // Called with the fraction under the pointer while dragging, and once when it is released.
         internal Action<double> Preview,Commit;
         internal double Fraction;
@@ -110,7 +115,8 @@ namespace Lucent
             foreach(var transform in new[]{(ScaleTransform)rail.RenderTransform,(ScaleTransform)fill.RenderTransform})
             {transform.BeginAnimation(ScaleTransform.ScaleYProperty,null);transform.ScaleY=on?1.3:1;}
             handleScale.BeginAnimation(ScaleTransform.ScaleXProperty,null);handleScale.BeginAnimation(ScaleTransform.ScaleYProperty,null);
-            handleScale.ScaleX=handleScale.ScaleY=on?1:.4;
-            handle.BeginAnimation(OpacityProperty,null);handle.Opacity=on?1:0;
+            bool visible=on||(alwaysShowHandle&&seekable);
+            handleScale.ScaleX=handleScale.ScaleY=visible?1:.4;
+            handle.BeginAnimation(OpacityProperty,null);handle.Opacity=visible?1:0;
         }    }
 }

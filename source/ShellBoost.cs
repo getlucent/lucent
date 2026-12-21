@@ -26,7 +26,9 @@ namespace Lucent
         TextBlock boostSummary,boostSelection,boostEmpty;
         TextBox boostSearch;
         Button boostScanButton,boostCloseButton,boostRestoreButton;
-        bool boostWorking;
+        bool boostWorking,boostScanned;
+        FrameworkElement boostToolbar,boostFooter,boostEmptyState;
+        Button boostClear;
         // Checks survive searching, filtering and excluding, but a new scan starts clean.
         readonly HashSet<string> boostSelected=new HashSet<string>();
         int scanMark;
@@ -46,21 +48,20 @@ namespace Lucent
         }
         FrameworkElement BuildBoostWorkspace()
         {
-            var page=Page(TabTitle("Game Boost"),"Your memory and background apps. Review what to close, and keep what matters.");
+            var page=new StackPanel {Margin=new Thickness(0,10,0,5)};
             page.Children.Add(BuildMemoryDashboard());
-            page.Children.Add(GameSessionCard());
-            var card=Section("Background apps","Heaviest first. Click apps to select them, then close them. Games, Vanguard, Windows, security and driver components stay protected.");
-            page.Children.Add(card);
+            var card=new StackPanel();
+            page.Children.Add(ToolSections(new[]{"Game session","Background apps"},new[]{GameSessionCard(),SettingsSurface(card)}));
             var tools=new DockPanel {Margin=new Thickness(0,5,0,12)};
             // The scan button is on the left of the search box and looks like a search: the primary button style, a magnifier and the word.
             boostScanButton=Action("",async()=>await ScanWorkspace());
             boostScanButton.Style=(Style)Resources["PrimaryAction"];
-            boostScanButton.Padding=new Thickness(16,0,18,0);boostScanButton.MinHeight=0;boostScanButton.Height=34;boostScanButton.Margin=new Thickness(0,4,10,4);
+            boostScanButton.Padding=new Thickness(16,0,18,0);boostScanButton.MinHeight=0;boostScanButton.Height=38;boostScanButton.Margin=new Thickness(0,0,10,0);
             System.Windows.Automation.AutomationProperties.SetName(boostScanButton,"Scan apps");
             SetScanText("Scan");
             DockPanel.SetDock(boostScanButton,Dock.Left);
             tools.Children.Add(boostScanButton);
-            boostSearch=new TextBox {Height=34,MinHeight=0,FontFamily=Design.Font,FontSize=13,Padding=new Thickness(14,8,12,8),VerticalContentAlignment=VerticalAlignment.Center,Margin=new Thickness(0,4,0,4),ToolTip="Search by app, executable, publisher or service"};
+            boostSearch=new TextBox {Height=38,MinHeight=0,FontFamily=Design.Font,FontSize=13,Padding=new Thickness(14,0,12,0),VerticalContentAlignment=VerticalAlignment.Center,Margin=new Thickness(0)};
             System.Windows.Automation.AutomationProperties.SetName(boostSearch,"Search detected apps");
             boostSearch.TextChanged+=(s,e)=>RenderBoostRows();
             var searchArea=new Grid();
@@ -70,14 +71,15 @@ namespace Lucent
             boostSearch.TextChanged+=(s,e)=>hint.Visibility=string.IsNullOrWhiteSpace(boostSearch.Text)?Visibility.Visible:Visibility.Collapsed;
             tools.Children.Add(searchArea);
             card.Children.Add(tools);
-            var bar=new DockPanel {Margin=new Thickness(0,0,0,10)};
+            var bar=new DockPanel {Margin=new Thickness(0,0,0,10)};boostToolbar=bar;
             var picks=new WrapPanel();
             DockPanel.SetDock(picks,Dock.Right);
-            foreach(string name in new[]{"Heaviest "+HeaviestCount,"Select all"})
+            foreach(string name in new[]{"Heaviest "+HeaviestCount,"Select all","Clear"})
             {
                 string pick=name;
                 var button=Action(name,()=>PickBoostApps(pick));
-                button.FontSize=12;button.Padding=new Thickness(10,8,10,8);button.MinHeight=30;button.Margin=new Thickness(7,4,0,4);
+                button.FontSize=13;button.Padding=new Thickness(12,0,12,0);button.Height=36;button.MinHeight=0;button.Margin=new Thickness(7,0,0,0);
+                if(name=="Clear")boostClear=button;
                 picks.Children.Add(button);
             }
             bar.Children.Add(picks);
@@ -90,12 +92,13 @@ namespace Lucent
                     boostFilter=filter;
                     RenderBoostRows();
                 });
+                button.FontSize=13;button.Padding=new Thickness(14,0,14,0);button.Height=36;button.MinHeight=0;button.Margin=new Thickness(0,0,7,0);
                 boostFilters[name]=button;
                 filters.Children.Add(button);
             }
             bar.Children.Add(filters);
             card.Children.Add(bar);
-            boostSummary=Text("Scan to see what's running. Nothing is selected automatically.",12);
+            boostSummary=Text("",13);
             boostSummary.Foreground=Muted;
             boostSummary.Margin=new Thickness(0,0,0,10);
             card.Children.Add(boostSummary);
@@ -103,9 +106,15 @@ namespace Lucent
             // As many columns as fit, so the tiles use the full width at any window size.
             boostBoard.SizeChanged+=(s,e)=>{int columns=Math.Max(2,(int)((e.NewSize.Width+8)/222));if(boostBoard.Columns!=columns)boostBoard.Columns=columns;};
             card.Children.Add(boostBoard);
-            boostEmpty=new TextBlock {Foreground=Muted,FontSize=13,Margin=new Thickness(0,18,0,22),Visibility=Visibility.Collapsed};
-            card.Children.Add(boostEmpty);
-            var footer=new DockPanel {Margin=new Thickness(0,10,0,0)};
+            var blank=new StackPanel {Margin=new Thickness(0,44,0,46),HorizontalAlignment=HorizontalAlignment.Center};
+            var icon=Design.Icon("Search",30);icon.Opacity=.7;icon.HorizontalAlignment=HorizontalAlignment.Center;
+            blank.Children.Add(icon);
+            boostEmpty=new TextBlock {FontWeight=FontWeights.SemiBold,FontSize=17,Margin=new Thickness(0,14,0,6),HorizontalAlignment=HorizontalAlignment.Center};
+            blank.Children.Add(boostEmpty);
+            var reminder=Text("You choose what to close. Protected apps stay open.",13);reminder.Foreground=Muted;
+            reminder.HorizontalAlignment=HorizontalAlignment.Center;blank.Children.Add(reminder);
+            boostEmptyState=blank;card.Children.Add(blank);
+            var footer=new DockPanel {Margin=new Thickness(0,10,0,0)};boostFooter=footer;
             boostSelection=Text("0 selected",12);
             boostSelection.Foreground=Muted;
             boostSelection.VerticalAlignment=VerticalAlignment.Center;
@@ -145,13 +154,15 @@ namespace Lucent
             boostCloseButton.IsEnabled=false;
             boostRestoreButton.IsEnabled=false;
             SetScanText("Scanning…");
+            boostEmpty.Text="Scanning background apps…";
+            boostSummary.Visibility=Visibility.Collapsed;
             try
             {
                 var result=await Task.Run(()=>boost.DetectCandidates());if(closing)return;
-                boostResults.Clear();boostResults.AddRange(result);boostSelected.Clear();RenderBoostRows();
-                boostSummary.Text=boostResults.Count(x=>!x.IsProtected)+" app groups · "+boostResults.Count(x=>x.IsProtected)+" protected groups · sampled CPU + physical RAM";
+                boostScanned=true;boostResults.Clear();boostResults.AddRange(result);boostSelected.Clear();RenderBoostRows();
+                boostSummary.Text=boostResults.Count(x=>!x.IsProtected)+" app groups   ·   "+boostResults.Count(x=>x.IsProtected)+" protected   ·   Highest memory use first";boostSummary.Visibility=Visibility.Visible;
             }
-            catch(Exception error){boostSummary.Text="Scan could not finish: "+error.Message;}
+            catch(Exception error){boostSummary.Text="Scan could not finish: "+error.Message;boostSummary.Visibility=Visibility.Visible;boostEmpty.Text="Try scanning again";}
             finally{scanning=false;boostScanButton.IsEnabled=true;SetScanText("Scanned");
                 // "Scanned" stays five seconds, then the button is ready to scan again.
                 int shown=++scanMark;
@@ -182,7 +193,9 @@ namespace Lucent
             foreach(var filter in boostFilters)
             {
                 int count=boostResults.Count(x=>filter.Key=="Protected"?x.IsProtected:filter.Key=="Excluded"?BoostExcluded(x):!x.IsProtected&&!BoostExcluded(x));
-                filter.Value.Content=filter.Key+"  "+count;filter.Value.Background=filter.Key==boostFilter?selectionSurface:optionSurface;
+                bool active=filter.Key==boostFilter;
+                filter.Value.Content=filter.Key+"  "+count;filter.Value.Background=active?Brushes.White:optionSurface;
+                filter.Value.Foreground=active?Brushes.Black:Brushes.White;
             }
             var results=boostResults.Where(x=>boostFilter=="Protected"?x.IsProtected:boostFilter=="Excluded"?BoostExcluded(x):!x.IsProtected&&!BoostExcluded(x));
             if(query.Length>0)results=results.Where(x=>(x.Definition.DisplayName+" "+x.Definition.Reason+" "+string.Join(" ",x.Evidence)).IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0);
@@ -197,8 +210,11 @@ namespace Lucent
                 boostBoard.Children.Add(BoostTile(item,peak));
             }
             if(foldable)boostBoard.Children.Add(FoldTile(small));
-            boostEmpty.Text=boostResults.Count==0?"Your detected apps will appear here.":"No apps match this view.";
-            boostEmpty.Visibility=boostBoard.Children.Count==0?Visibility.Visible:Visibility.Collapsed;
+            bool ready=boostScanned||boostResults.Count>0;
+            boostToolbar.Visibility=ready?Visibility.Visible:Visibility.Collapsed;
+            boostSummary.Visibility=boostSummary.Text.Length>0?Visibility.Visible:Visibility.Collapsed;
+            boostEmpty.Text=!ready?"Scan to review running apps":boostResults.Count==0?"No background apps found":"No apps match this view";
+            boostEmptyState.Visibility=boostBoard.Children.Count==0?Visibility.Visible:Visibility.Collapsed;
             UpdateBoostSelection();
         }
         static readonly Dictionary<string,ImageSource> boostIcons=new Dictionary<string,ImageSource>();
@@ -364,6 +380,8 @@ namespace Lucent
             var ids=SelectedBoostIds();
             long bytes=boostResults.Where(x=>ids.Contains(x.Definition.Id)).Sum(x=>x.MemoryBytes);
             boostSelection.Text=ids.Length==0?"0 selected":ids.Length+" selected · about "+BoostMemory(bytes);
+            boostClear.IsEnabled=ids.Length>0&&!scanning&&!boostWorking;
+            boostFooter.Visibility=boostResults.Count>0||boost.HasRestorableApps?Visibility.Visible:Visibility.Collapsed;
             boostCloseButton.IsEnabled=ids.Length>0&&!scanning&&!boostWorking;
             boostRestoreButton.IsEnabled=boost.HasRestorableApps&&!scanning&&!boostWorking;
         }

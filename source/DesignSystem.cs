@@ -61,6 +61,7 @@ namespace Lucent
         public TextTrimming TextTrimming {get{return (TextTrimming)GetValue(TrimmingProperty);}set{SetValue(TrimmingProperty,value);}}
         public TextAlignment TextAlignment {get{return (TextAlignment)GetValue(AlignmentProperty);}set{SetValue(AlignmentProperty,value);}}
         public double LineHeight {get{return (double)GetValue(LineHeightProperty);}set{SetValue(LineHeightProperty,value);}}
+        internal bool CenterInkVertically {get;set;}
         FormattedText Format(string text,double width)
         {
             var format=new FormattedText(text,System.Globalization.CultureInfo.CurrentUICulture,FlowDirection,new Typeface(FontFamily,FontStyle,FontWeight,FontStretch),FontSize,Foreground??Brushes.White,null,TextFormattingMode.Ideal,VisualTreeHelper.GetDpi(this).PixelsPerDip);
@@ -98,6 +99,7 @@ namespace Lucent
             // Slightly over the measured width, so a rounded layout cannot rewrap the last word.
             double width=TextWrapping==TextWrapping.NoWrap?RenderSize.Width:RenderSize.Width+1;
             string key=MeasureKey(text,width)+"\u0001"+(int)FlowDirection;Geometry outline;
+            if(CenterInkVertically)key+="\u0001"+RenderSize.Height.ToString("R");
             var brush=Foreground;
             if(key==inkKey&&ReferenceEquals(brush,inkBrush))return;
             // Hidden text (a lyric line far from the one being sung, a page not shown) is outlined only once it shows: a song's lyrics used to outline
@@ -111,7 +113,17 @@ namespace Lucent
                 Outlines[key]=outline;
             }
             // Outlines alone read lighter than other apps' text on dark; a hairline restores the weight.
-            using(var draw=ink.RenderOpen())draw.DrawGeometry(brush,new Pen(brush,.2),outline);
+            using(var draw=ink.RenderOpen())
+            {
+                if(CenterInkVertically&&!outline.Bounds.IsEmpty)
+                {
+                    var bounds=outline.Bounds;
+                    draw.PushTransform(new TranslateTransform(0,(RenderSize.Height-bounds.Height)/2-bounds.Y));
+                    draw.DrawGeometry(brush,new Pen(brush,.2),outline);
+                    draw.Pop();
+                }
+                else draw.DrawGeometry(brush,new Pen(brush,.2),outline);
+            }
             inkKey=key;inkBrush=brush;
         }        protected override System.Windows.Automation.Peers.AutomationPeer OnCreateAutomationPeer(){return new TextPeer(this);}
         sealed class TextPeer:System.Windows.Automation.Peers.FrameworkElementAutomationPeer
@@ -235,7 +247,7 @@ namespace Lucent
             {
                 if(rows.Parent==null)
                 {
-                    var scroll=new ScrollViewer {Content=rows,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false};
+                    var scroll=new LucentScroller {Content=rows,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false};
                     Grid.SetRow(scroll,1);body.Children.Add(scroll);
                 }
                 Refresh();
@@ -253,7 +265,21 @@ namespace Lucent
             }
             var raised=OpenChanged;if(raised!=null)raised(show);
         }
-    }    internal static class Design
+    }
+
+    internal sealed class LucentScroller : ScrollViewer
+    {
+        public LucentScroller()
+        {
+            SetResourceReference(VerticalScrollBarVisibilityProperty,"LucentScrollMode");
+        }
+        internal static void SetVisible(bool show)
+        {
+            Application.Current.Resources["LucentScrollMode"]=show?ScrollBarVisibility.Auto:ScrollBarVisibility.Hidden;
+        }
+    }
+
+    internal static class Design
     {
         // AssemblyInfo.cs is the one place the version is written; the manifest only mirrors it.
         // Only for the pictures of the app (tests): a version to show in place of the real one.
@@ -281,12 +307,12 @@ namespace Lucent
         // Large headings use Inter's display cut when it ships with the app, otherwise the regular cut.
         static FontFamily LoadDisplayFont()
         {
-            string folder=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"fonts");
+            string folder=System.IO.Path.Combine(Lucent.Entry.AssetDirectory,"fonts");
             return File.Exists(System.IO.Path.Combine(folder,"InterDisplay-Bold.ttf"))?new FontFamily(new Uri(folder+System.IO.Path.DirectorySeparatorChar),"./#Inter Display"):Font;
         }
         static FontFamily LoadFont()
         {
-            string folder=System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"fonts");
+            string folder=System.IO.Path.Combine(Lucent.Entry.AssetDirectory,"fonts");
             return Directory.Exists(folder)?new FontFamily(new Uri(folder+System.IO.Path.DirectorySeparatorChar),"./#Inter"):new FontFamily("Segoe UI");
         }
         // The average color of a picture: what it is made of as a whole (a nearly black cover with a small colorful patch averages to nearly black).
@@ -433,7 +459,7 @@ namespace Lucent
         public static void Animate(DependencyObject target,DependencyProperty property,double from,double to,int milliseconds)
         {
             if(Instant)milliseconds=0;
-            var animation=new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(milliseconds)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}};
+            var animation=PlayerBar.Smooth(new DoubleAnimation(from,to,TimeSpan.FromMilliseconds(milliseconds)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
             var animatable=target as Animatable;if(animatable!=null)animatable.BeginAnimation(property,animation);
             else ((UIElement)target).BeginAnimation(property,animation);
         }
@@ -531,6 +557,7 @@ namespace Lucent
         // Solid marks for the settings sidebar and About page.
         public static Viewbox SettingsIcon(string name,double size=16,Brush fill=null)
         {
+            if(name=="Audio")return Icon("Volume",size);
             Geometry data;
             switch(name)
             {
@@ -564,7 +591,7 @@ namespace Lucent
             return new Viewbox{Width=size,Height=size,Child=path};
         }
         // Window controls: bold round-capped strokes on a fixed canvas, so all three share one size and weight.
-        public static Viewbox ChromeIcon(string name,double size=15)
+        public static Viewbox ChromeIcon(string name,double size=16)
         {
             string data;
             switch(name)
@@ -597,6 +624,16 @@ namespace Lucent
             return button;
         }
         // One set, drawn on a 24-unit grid: rounded 1.65 strokes, with a few solid marks where a filled shape reads better.
+        internal static System.Windows.Shapes.Path DisclosureArrow()
+        {
+            return new System.Windows.Shapes.Path {
+                Width=12,Height=8,VerticalAlignment=VerticalAlignment.Center,UseLayoutRounding=false,
+                Stroke=Brushes.White,Opacity=.88,StrokeThickness=1.8,StrokeLineJoin=PenLineJoin.Round,
+                StrokeStartLineCap=PenLineCap.Round,StrokeEndLineCap=PenLineCap.Round,
+                Data=Geometry.Parse("M1,1.5 L6,6.5 L11,1.5"),RenderTransformOrigin=new Point(.5,.5),
+                RenderTransform=new ScaleTransform()
+            };
+        }
         public static Viewbox Icon(string name,double size=21)
         {
             bool solid=false,rounded=false;string data;
@@ -635,6 +672,7 @@ namespace Lucent
                 case "Home":data="M3,11 L12,3.2 L21,11 M5.5,9.2 L5.5,19.5 Q5.5,20.8 6.8,20.8 L10,20.8 L10,15 L14,15 L14,20.8 L17.2,20.8 Q18.5,20.8 18.5,19.5 L18.5,9.2";break;
                 case "Chevron":data="M15,5 L8,12 L15,19";break;
                 case "More":data="M4.8,12 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0 M10.8,12 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0 M16.8,12 a1.2,1.2 0 1,0 2.4,0 a1.2,1.2 0 1,0 -2.4,0";break;
+                case "Reorder":data="M5,7 L19,7 M5,12 L19,12 M5,17 L19,17";break;
                 case "Pin":data="M9,4 L15,4 M10,4 L10,10 L7,14 L17,14 L14,10 L14,4 M12,14 L12,20";break;
                 case "PopOut":data="M10,5 L6,5 Q4,5 4,7 L4,18 Q4,20 6,20 L17,20 Q19,20 19,18 L19,14 M14,4 L20,4 L20,10 M20,4 L11,13";break;
                 case "Dock":data="M10,5 L6,5 Q4,5 4,7 L4,18 Q4,20 6,20 L17,20 Q19,20 19,18 L19,14 M20,4 L12,12 M12,7 L12,12 L17,12";break;
@@ -655,6 +693,7 @@ namespace Lucent
                 case "Sun":data="M12,7.5 A4.5,4.5 0 1 0 12,16.5 A4.5,4.5 0 1 0 12,7.5 M12,2 L12,4 M12,20 L12,22 M2,12 L4,12 M20,12 L22,12 M5,5 L6.4,6.4 M17.6,17.6 L19,19 M19,5 L17.6,6.4 M6.4,17.6 L5,19";break;
                 case "Dim":data="M20,14.5 A8.5,8.5 0 1 1 9.5,4 A6.6,6.6 0 0 0 20,14.5 Z";break;
                 case "Warning":data="M12,3.5 L22,20.5 L2,20.5 Z M12,10 L12,14.5 M12,17.4 L12,17.5";break;
+                case "QuickPanel":data="M5,3 H19 Q22,3 22,6 V18 Q22,21 19,21 H5 Q2,21 2,18 V6 Q2,3 5,3 Z M6,9 H9 M13,9 H18 M6,15 H12 M16,15 H18 M11,7 A2,2 0 1 0 11,11 A2,2 0 1 0 11,7 M14,13 A2,2 0 1 0 14,17 A2,2 0 1 0 14,13";break;
                 case "Keyboard":data="M3,6 L21,6 Q22,6 22,7 L22,17 Q22,18 21,18 L3,18 Q2,18 2,17 L2,7 Q2,6 3,6 Z M6,10 L6,10.1 M10,10 L10,10.1 M14,10 L14,10.1 M18,10 L18,10.1 M7.5,14.5 L16.5,14.5";break;
                 case "Trash":data="M5,7 L6,21 18,21 19,7 M3,5 L21,5 M9,5 L9,2 15,2 15,5 M10,9 L10,17 M14,9 L14,17";break;
                 default:data="M12,3 A9,9 0 1 0 12,21 A9,9 0 1 0 12,3 M12,11 L12,16.5 M12,7.6 L12,7.7";break;
@@ -668,6 +707,9 @@ namespace Lucent
             var result=(ResourceDictionary)System.Windows.Markup.XamlReader.Parse(fallback);
             var additions=(ResourceDictionary)System.Windows.Markup.XamlReader.Parse(ModernStyles);
             foreach(object key in additions.Keys)result[key]=additions[key];
+            // WPF resolves the keyboard focus adorner globally, including controls in popups.
+            if(Application.Current!=null)
+                Application.Current.Resources[SystemParameters.FocusVisualStyleKey]=result["LucentFocus"];
             result["AdaptiveControlBrush"]=new SolidColorBrush(Color.FromRgb(32,32,33));
             result["AdaptiveSelectionBrush"]=new SolidColorBrush(Color.FromRgb(48,48,49));
             result["AdaptiveTrackBrush"]=new SolidColorBrush(Color.FromRgb(46,46,47));
@@ -679,13 +721,18 @@ namespace Lucent
             return result;
         }
         public const string ModernStyles=@"<ResourceDictionary xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
+        <Style x:Key='LucentFocus' TargetType='Control'>
+            <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Control'>
+                <Border CornerRadius='8' Margin='1' BorderThickness='1' BorderBrush='#80FFFFFF' IsHitTestVisible='False'/>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
         <Style TargetType='Button'><Setter Property='FocusVisualStyle' Value='{x:Null}'/><Setter Property='Foreground' Value='#EEEEEE'/><Setter Property='Background' Value='{DynamicResource AdaptiveControlBrush}'/><Setter Property='BorderThickness' Value='0'/><Setter Property='Cursor' Value='Hand'/><Setter Property='MinHeight' Value='36'/><Setter Property='FontSize' Value='14'/><Setter Property='FontWeight' Value='SemiBold'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'>
             <Grid><Border x:Name='Surface' Background='{TemplateBinding Background}' CornerRadius='10' Padding='{TemplateBinding Padding}' BorderThickness='{TemplateBinding BorderThickness}' BorderBrush='{TemplateBinding BorderBrush}'><ContentPresenter HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}' VerticalAlignment='Center'/></Border><Border x:Name='Glow' Background='#1CFFFFFF' CornerRadius='10' Opacity='0' IsHitTestVisible='False'/></Grid>
             <ControlTemplate.Triggers><EventTrigger RoutedEvent='MouseEnter'><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Glow' Storyboard.TargetProperty='Opacity' To='1' Duration='0:0:.1'/></Storyboard></BeginStoryboard></EventTrigger><EventTrigger RoutedEvent='MouseLeave'><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Glow' Storyboard.TargetProperty='Opacity' To='0' Duration='0:0:.16'/></Storyboard></BeginStoryboard></EventTrigger><Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Surface' Property='BorderBrush' Value='#505050'/></Trigger><Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='.35'/></Trigger></ControlTemplate.Triggers>
         </ControlTemplate></Setter.Value></Setter></Style>
         <Style x:Key='TabAction' TargetType='Button' BasedOn='{StaticResource {x:Type Button}}'><Setter Property='Background' Value='Transparent'/><Setter Property='Height' Value='28'/><Setter Property='MinHeight' Value='0'/><Setter Property='Padding' Value='10,0,12,0'/><Setter Property='HorizontalContentAlignment' Value='Center'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Border x:Name='face' Background='{TemplateBinding Background}' CornerRadius='9' Padding='{TemplateBinding Padding}'><ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/></Border></ControlTemplate></Setter.Value></Setter></Style>
         <Style x:Key='RailAction' TargetType='Button' BasedOn='{StaticResource {x:Type Button}}'><Setter Property='Background' Value='Transparent'/><Setter Property='Width' Value='48'/><Setter Property='Height' Value='44'/><Setter Property='MinHeight' Value='0'/><Setter Property='Padding' Value='0'/><Setter Property='HorizontalContentAlignment' Value='Center'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Border Background='Transparent'><ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/></Border></ControlTemplate></Setter.Value></Setter></Style>
-        <Style x:Key='SettingsRow' TargetType='Button' BasedOn='{StaticResource {x:Type Button}}'><Setter Property='Background' Value='Transparent'/><Setter Property='Height' Value='32'/><Setter Property='MinHeight' Value='0'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Border Background='Transparent' Padding='10,0,10,0'><ContentPresenter HorizontalAlignment='Left' VerticalAlignment='Center'/></Border></ControlTemplate></Setter.Value></Setter></Style>
+        <Style x:Key='SettingsRow' TargetType='Button' BasedOn='{StaticResource {x:Type Button}}'><Setter Property='Background' Value='Transparent'/><Setter Property='Height' Value='32'/><Setter Property='MinHeight' Value='0'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Border Background='Transparent' Padding='10,0,10,0'><ContentPresenter HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}' VerticalAlignment='Center'/></Border></ControlTemplate></Setter.Value></Setter></Style>
         <Style x:Key='PlainAction' TargetType='Button' BasedOn='{StaticResource {x:Type Button}}'><Setter Property='Background' Value='Transparent'/><Setter Property='MinHeight' Value='0'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Border Background='Transparent' Padding='{TemplateBinding Padding}'><ContentPresenter HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}' VerticalAlignment='Center'/></Border></ControlTemplate></Setter.Value></Setter></Style>
         <Style x:Key='FolderExpander' TargetType='Expander'>
             <Setter Property='FocusVisualStyle' Value='{x:Null}'/>
@@ -694,11 +741,13 @@ namespace Lucent
                     <ToggleButton.Template><ControlTemplate TargetType='ToggleButton'>
                         <Border x:Name='Surface' Background='Transparent' CornerRadius='14' Padding='22,17'>
                             <DockPanel>
-                                <Path x:Name='Arrow' DockPanel.Dock='Right' Data='M0,0 L7,5 L0,10 Z' Fill='White' Opacity='.8' VerticalAlignment='Center' RenderTransformOrigin='.5,.5'><Path.RenderTransform><RotateTransform Angle='0'/></Path.RenderTransform></Path>
+                                <Path x:Name='Arrow' DockPanel.Dock='Right' Data='M1,1.5 L6,6.5 L11,1.5' Stroke='#E0FFFFFF' StrokeThickness='1.8' StrokeLineJoin='Round' StrokeStartLineCap='Round' StrokeEndLineCap='Round' Width='12' Height='8' VerticalAlignment='Center' UseLayoutRounding='False'/>
                                 <ContentPresenter Content='{Binding Header,RelativeSource={RelativeSource AncestorType=Expander}}' TextElement.FontSize='20' TextElement.FontWeight='Bold' TextElement.Foreground='White' VerticalAlignment='Center'/>
                             </DockPanel>
                         </Border><ControlTemplate.Triggers>
-                            <Trigger Property='IsChecked' Value='True'><Setter TargetName='Arrow' Property='RenderTransform'><Setter.Value><RotateTransform Angle='90'/></Setter.Value></Setter></Trigger>
+                            <Trigger Property='IsChecked' Value='True'>
+                                <Setter TargetName='Arrow' Property='Data' Value='M1,6.5 L6,1.5 L11,6.5'/>
+                            </Trigger>
                             <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Surface' Property='Background' Value='#14FFFFFF'/></Trigger>
                             <Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='Surface' Property='Background' Value='#14FFFFFF'/></Trigger>
                         </ControlTemplate.Triggers>
@@ -713,7 +762,67 @@ namespace Lucent
         <Style TargetType='TextBox'><Setter Property='Foreground' Value='White'/><Setter Property='Background' Value='{DynamicResource AdaptiveControlBrush}'/><Setter Property='CaretBrush' Value='White'/><Setter Property='BorderThickness' Value='0'/><Setter Property='Padding' Value='12,10'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='TextBox'><Border Background='{TemplateBinding Background}' CornerRadius='8' Padding='{TemplateBinding Padding}'><ScrollViewer x:Name='PART_ContentHost'/></Border></ControlTemplate></Setter.Value></Setter></Style>
         <Style x:Key='ChromeAction' TargetType='Button' BasedOn='{StaticResource {x:Type Button}}'><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Grid Background='Transparent'><Border x:Name='Hover' Background='{DynamicResource AdaptiveSelectionBrush}' Opacity='0' CornerRadius='9' Margin='1,2'/><ContentPresenter HorizontalAlignment='Center' VerticalAlignment='Center'/></Grid><ControlTemplate.Triggers><Trigger Property='Tag' Value='Close'><Setter TargetName='Hover' Property='Background' Value='#EE1035'/></Trigger><EventTrigger RoutedEvent='MouseEnter'><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Hover' Storyboard.TargetProperty='Opacity' To='1' Duration='0:0:.09'/></Storyboard></BeginStoryboard></EventTrigger><EventTrigger RoutedEvent='MouseLeave'><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Hover' Storyboard.TargetProperty='Opacity' To='0' Duration='0:0:.12'/></Storyboard></BeginStoryboard></EventTrigger><Trigger Property='IsPressed' Value='True'><Setter Property='Opacity' Value='.8'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
         <Style TargetType='ToolTip'><Setter Property='Foreground' Value='#EEEEEE'/><Setter Property='FontSize' Value='12'/><Setter Property='Background' Value='{DynamicResource AdaptiveTooltipBrush}'/><Setter Property='BorderThickness' Value='0'/><Setter Property='Padding' Value='11,7'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ToolTip'><Border Background='{TemplateBinding Background}' CornerRadius='8' Padding='{TemplateBinding Padding}'><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter></Style>
-        <Style TargetType='ScrollBar'><Setter Property='Width' Value='6'/><Setter Property='Background' Value='Transparent'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ScrollBar'><Track x:Name='PART_Track' IsDirectionReversed='True'><Track.DecreaseRepeatButton><RepeatButton Opacity='0' Command='ScrollBar.PageUpCommand'/></Track.DecreaseRepeatButton><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='Thumb'><Border Background='#70595959' CornerRadius='3'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb><Track.IncreaseRepeatButton><RepeatButton Opacity='0' Command='ScrollBar.PageDownCommand'/></Track.IncreaseRepeatButton></Track></ControlTemplate></Setter.Value></Setter></Style>
+        <Style TargetType='ScrollBar'><Setter Property='MinWidth' Value='0'/>
+            <Setter Property='Width' Value='12'/>
+            <Setter Property='Focusable' Value='False'/>
+            <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ScrollBar'>
+                <Grid Background='Transparent'>
+                    <Track x:Name='PART_Track' IsDirectionReversed='True'>
+                        <Track.DecreaseRepeatButton><RepeatButton Focusable='False' Opacity='0' Command='ScrollBar.PageUpCommand'/></Track.DecreaseRepeatButton>
+                        <Track.Thumb><Thumb Cursor='Hand'><Thumb.Template><ControlTemplate TargetType='Thumb'>
+                            <Grid Background='Transparent'><Border x:Name='Pill' Background='#54FFFFFF' CornerRadius='4' Margin='3,1'/></Grid>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Pill' Property='Background' Value='#BFFFFFFF'/><Setter TargetName='Pill' Property='Margin' Value='2,1'/></Trigger>
+                                <Trigger Property='IsDragging' Value='True'><Setter TargetName='Pill' Property='Background' Value='White'/><Setter TargetName='Pill' Property='Margin' Value='2,1'/></Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+                        <Track.IncreaseRepeatButton><RepeatButton Focusable='False' Opacity='0' Command='ScrollBar.PageDownCommand'/></Track.IncreaseRepeatButton>
+                    </Track>
+                </Grid>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <!-- Overlay the reserved page gutter so overflow never reflows the game grid. -->
+        <ControlTemplate x:Key='PageScroll' TargetType='ScrollViewer'>
+            <Grid Background='Transparent'>
+                <ScrollContentPresenter x:Name='PART_ScrollContentPresenter' Margin='{TemplateBinding Padding}' Content='{TemplateBinding Content}' ContentTemplate='{TemplateBinding ContentTemplate}' CanContentScroll='{TemplateBinding CanContentScroll}'/>
+                <ScrollBar x:Name='PART_VerticalScrollBar' HorizontalAlignment='Right' Orientation='Vertical'
+                    Style='{DynamicResource {x:Type ScrollBar}}'
+                    Margin='{Binding Content.Margin, RelativeSource={RelativeSource TemplatedParent}}'
+                    Visibility='{TemplateBinding ComputedVerticalScrollBarVisibility}'
+                    Maximum='{TemplateBinding ScrollableHeight}' ViewportSize='{TemplateBinding ViewportHeight}'
+                    Value='{Binding VerticalOffset, RelativeSource={RelativeSource TemplatedParent}, Mode=OneWay}'/>
+            </Grid>
+        </ControlTemplate>
+        <Style x:Key='SlimSlider' TargetType='Slider'>
+            <Setter Property='Height' Value='28'/>
+            <Setter Property='IsMoveToPointEnabled' Value='True'/>
+            <Setter Property='Template'><Setter.Value>
+                <ControlTemplate TargetType='Slider'>
+                    <Grid Background='Transparent' UseLayoutRounding='False'>
+                        <Border Height='4' Background='#38FFFFFF' CornerRadius='2'/>
+                        <Track x:Name='PART_Track'>
+                            <Track.DecreaseRepeatButton>
+                                <RepeatButton Command='Slider.DecreaseLarge' Focusable='False'>
+                                    <RepeatButton.Template><ControlTemplate TargetType='RepeatButton'>
+                                        <Border Height='4' Background='#EAEAEA' CornerRadius='2' Margin='0,0,-6,0'/>
+                                    </ControlTemplate></RepeatButton.Template>
+                                </RepeatButton>
+                            </Track.DecreaseRepeatButton>
+                            <Track.Thumb>
+                                <Thumb Width='12'>
+                                    <Thumb.Template><ControlTemplate TargetType='Thumb'>
+                                        <Grid Background='Transparent'><Ellipse Width='10' Height='10' Fill='White'/></Grid>
+                                    </ControlTemplate></Thumb.Template>
+                                </Thumb>
+                            </Track.Thumb>
+                            <Track.IncreaseRepeatButton>
+                                <RepeatButton Command='Slider.IncreaseLarge' Focusable='False' Opacity='0'/>
+                            </Track.IncreaseRepeatButton>
+                        </Track>
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value></Setter>
+        </Style>
         <Style TargetType='Slider'><Setter Property='FocusVisualStyle' Value='{x:Null}'/><Setter Property='Height' Value='44'/><Setter Property='IsMoveToPointEnabled' Value='True'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Slider'><Grid VerticalAlignment='Center' Height='30'><Border Height='7' Background='{DynamicResource AdaptiveTrackBrush}' CornerRadius='4'/><Track x:Name='PART_Track'><Track.DecreaseRepeatButton><RepeatButton Command='Slider.DecreaseLarge' Height='7' Focusable='False'><RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border x:Name='Fill' Background='#EAEAEA' CornerRadius='4' Margin='0,0,-11,0'/><ControlTemplate.Triggers><Trigger Property='ActualWidth' Value='0'><Setter TargetName='Fill' Property='Visibility' Value='Hidden'/></Trigger></ControlTemplate.Triggers></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.Thumb><Thumb Width='24' Height='30'><Thumb.Template><ControlTemplate TargetType='Thumb'><Ellipse Width='20' Height='20' Fill='White'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb><Track.IncreaseRepeatButton><RepeatButton Command='Slider.IncreaseLarge' Focusable='False' Opacity='0'/></Track.IncreaseRepeatButton></Track></Grid></ControlTemplate></Setter.Value></Setter></Style>
         <Style x:Key='CandidateCheck' TargetType='CheckBox'><Setter Property='FocusVisualStyle' Value='{x:Null}'/><Setter Property='Cursor' Value='Hand'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='CheckBox'><Grid Width='18' Height='18'><Border x:Name='Box' Background='#141414' BorderBrush='#707074' BorderThickness='1' CornerRadius='5'/><Path x:Name='Tick' Visibility='Collapsed' Data='M4,9 L7,12 14,5' Stroke='Black' StrokeThickness='1.8' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/></Grid><ControlTemplate.Triggers><Trigger Property='IsChecked' Value='True'><Setter TargetName='Box' Property='Background' Value='White'/><Setter TargetName='Box' Property='BorderBrush' Value='White'/><Setter TargetName='Tick' Property='Visibility' Value='Visible'/></Trigger><Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='.3'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
         </ResourceDictionary>";

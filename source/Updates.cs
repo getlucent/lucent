@@ -11,7 +11,9 @@ namespace Lucent
     {
         public Version Latest;
         public string Tag,Url,Notes,AssetUrl,AssetName,AssetDigest;
+        public string PublicVersion;
         public long AssetSize;
+        public string DisplayVersion {get{return PublicVersion??Updates.Show(Latest);}}
     }
 
     // Finds out whether a newer Lucent has been published. The only thing sent is an ordinary web request for a small public page
@@ -86,6 +88,8 @@ namespace Lucent
             // The whole notes are kept (the app shows the start and a Show more); only a runaway text is cut.
             if(notes.Length>8000)notes=notes.Substring(0,8000).TrimEnd()+"\u2026";
             var info=new UpdateInfo {Latest=version,Tag=tag.Trim(),Url=text("html_url")??text("url"),Notes=PlainNotes(notes)};
+            var displayName=Regex.Match(text("name")??"",@"^Lucent\s+(\d{1,4}(?:\.\d{1,4}){1,3})$",RegexOptions.IgnoreCase);
+            if(displayName.Success)info.PublicVersion=displayName.Groups[1].Value;
             // The setup file attached to the release, if there is one.
             object assets;
             if(data.TryGetValue("assets",out assets)&&assets is System.Collections.IEnumerable&&!(assets is string))

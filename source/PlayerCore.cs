@@ -253,6 +253,7 @@ namespace Lucent
             current.Playing=playing;
             progressClock.Synchronize(trackKey,progressClock.Position(now),playing,now);
             ShowPlaying(playing);
+            SetProgress(progressClock.Position(now));
             UpdateProgressFrames();
         }
         // Set by the app for the bar: a new song is shown (cover, title) at the moment its colors start to change, not before them. It gets the song and what
@@ -330,21 +331,46 @@ namespace Lucent
             SetProgress(testMode?track.Position:progressClock.Position(now));
             ShowArtwork(track.Artwork);
         }
-        void ShowArtwork(byte[] bytes)
+        byte[] preparedBytes;
+        Task<BitmapImage> preparedCover;
+        int coverRevision;
+        internal void PrepareArtwork(byte[] bytes)
+        {
+            if(testMode||bytes==null||MediaSession.SameArtwork(preparedBytes,bytes))return;
+            preparedBytes=bytes;
+            int width=artworkPixels;
+            preparedCover=Task.Run(()=>DecodeCover(bytes,width));
+        }
+        static BitmapImage DecodeCover(byte[] bytes,int width)
+        {
+            try
+            {
+                using(var stream=new MemoryStream(bytes))
+                {
+                    var image=new BitmapImage();
+                    image.BeginInit();
+                    image.CacheOption=BitmapCacheOption.OnLoad;
+                    image.DecodePixelWidth=width;
+                    image.StreamSource=stream;
+                    image.EndInit();
+                    image.Freeze();
+                    return image;
+                }
+            }
+            catch(Exception){return null;}
+        }
+        async void ShowArtwork(byte[] bytes)
         {
             if(MediaSession.SameArtwork(displayedArtwork,bytes))return;
             displayedArtwork=bytes;
+            int revision=++coverRevision;
             BitmapImage image=null;
-            if(bytes!=null)using(var stream=new MemoryStream(bytes))
+            if(bytes!=null)
             {
-                image=new BitmapImage();
-                image.BeginInit();
-                image.CacheOption=BitmapCacheOption.OnLoad;
-                image.DecodePixelWidth=artworkPixels;
-                image.StreamSource=stream;
-                image.EndInit();
-                image.Freeze();
+                if(testMode)image=DecodeCover(bytes,artworkPixels);
+                else{PrepareArtwork(bytes);image=await preparedCover;}
             }
+            if(revision!=coverRevision)return;
             artwork.Source=image;
             artworkChanged(image);
         }
@@ -358,7 +384,8 @@ namespace Lucent
         {
             if(!host.IsVisible)return false;
             var window=Window.GetWindow(host);
-            return window==null||window.WindowState!=WindowState.Minimized;
+            var shell=window as Shell;
+            return window==null||window.WindowState!=WindowState.Minimized&&(shell==null||!shell.movingWindow);
         }
         // A Rendering subscription forces WPF to compose continuously, so it only
         // exists while there is movement to show.

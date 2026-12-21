@@ -23,6 +23,43 @@ namespace Lucent
 {
     internal static class Entry
     {
+        // Snapshot builds embed the same dependencies as the local build.
+        internal static string AssetDirectory=AppDomain.CurrentDomain.BaseDirectory;
+#if SNAPSHOT_EXE
+        static void PrepareSnapshot()
+        {
+            var assembly=typeof(Entry).Assembly;
+            AppDomain.CurrentDomain.AssemblyResolve+=(sender,e)=>{
+                var name=new System.Reflection.AssemblyName(e.Name).Name;
+                if(name!="SharpDX"&&!name.StartsWith("SharpDX.",StringComparison.Ordinal))return null;
+                using(var stream=assembly.GetManifestResourceStream(name+".dll"))
+                {
+                    if(stream==null)return null;
+                    using(var buffer=new MemoryStream()){stream.CopyTo(buffer);return System.Reflection.Assembly.Load(buffer.ToArray());}
+                }
+            };
+            AssetDirectory=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                "Lucent","SnapshotAssets",assembly.ManifestModule.ModuleVersionId.ToString("N"));
+            Directory.CreateDirectory(Path.Combine(AssetDirectory,"fonts"));
+            foreach(string resource in assembly.GetManifestResourceNames())
+            {
+                if(!resource.StartsWith("asset.",StringComparison.Ordinal))continue;
+                string file=Path.Combine(AssetDirectory,resource.Substring(6).Replace('/',Path.DirectorySeparatorChar));
+                using(var stream=assembly.GetManifestResourceStream(resource))
+                {
+                    if(File.Exists(file)&&new FileInfo(file).Length==stream.Length)continue;
+                    string temp=file+Guid.NewGuid().ToString("N");
+                    try
+                    {
+                        using(var output=File.Create(temp))stream.CopyTo(output);
+                        if(File.Exists(file))File.Replace(temp,file,null);
+                        else try{File.Move(temp,file);}catch(IOException){if(!File.Exists(file))throw;}
+                    }
+                    finally{if(File.Exists(temp))File.Delete(temp);}
+                }
+            }
+        }
+#endif
         static void LogCrash(object error)
         {
             try
@@ -47,11 +84,25 @@ namespace Lucent
         }
         [STAThread] public static void Main(string[] args)
         {
+#if SNAPSHOT_EXE
+            PrepareSnapshot();
+#endif
             if(args.Length==3&&args[0]=="--effects"){NativeEffects.Worker(args[1],int.Parse(args[2]));return;}            if(args.Length>0&&args[0]=="--custom-resolution-trial"){CustomResolutionWorker.Run(args);return;}
             if(args.Length>0&&args[0]=="--refresh-only-trial"){RefreshRateWorker.Run(args);return;}
+#if LUCENT_STABLE
+            var updater=StableUpdate.Current();
+            if(typeof(Entry).Assembly.Location.EndsWith(StableUpdate.Suffix,StringComparison.OrdinalIgnoreCase))
+            {
+                var helperApp=new Application {ShutdownMode=ShutdownMode.OnExplicitShutdown};
+                updater.Gate(true,args.Contains("--tray"));
+                helperApp.Shutdown();return;
+            }
+#endif
             bool capture = args.Contains("--capture")||args.Contains("--design-test");
             bool unique;using(var owner=new Mutex(true,capture ? "Local\\Lucent.Preview.Capture" : LegacyNames.SingleInstanceMutex,out unique))
             {
+                // Earlier Lucent builds still owned the Resly mutex but advertise Lucent.Activate.
+                if(unique&&!capture&&Shell.SignalRunningInstance())return;
                 if(!unique)
                 {
                     // Opening the app again brings the running copy forward, even from the tray.
@@ -76,6 +127,14 @@ namespace Lucent
                     }
                     e.Handled=true;
                 };
+#if LUCENT_STABLE
+                if(!capture)
+                {
+                    app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
+                    if(!updater.Gate(false,args.Contains("--tray"))){app.Shutdown();return;}
+                    app.ShutdownMode=ShutdownMode.OnMainWindowClose;
+                }
+#endif
                 Shell window;
                 try { window=new Shell(capture); }
                 catch(Exception error)
@@ -96,7 +155,15 @@ namespace Lucent
                     }));
                     Environment.ExitCode=app.Run();
                 }
-                else{window.Show();if(args.Contains("--tray"))window.Hide();app.Run();}
+                else
+                {
+                    window.Show();
+#if LUCENT_STABLE
+                    window.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,new Action(updater.Ready));
+#endif
+                    if(args.Contains("--tray"))window.Hide();
+                    app.Run();
+                }
             }
         }
     }
@@ -117,7 +184,6 @@ namespace Lucent
         readonly DispatcherTimer zoomHoldTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(16)};
         [System.Runtime.InteropServices.DllImport("user32.dll")]static extern short GetAsyncKeyState(int key);
         readonly Dictionary<string,Slider> sliders=new Dictionary<string,Slider>();
-        readonly List<CheckBox> autoChecks=new List<CheckBox>();
         readonly List<Button> navigationButtons=new List<Button>();
         Forms.NotifyIcon tray;
         TrayPopup trayPopup;
@@ -178,10 +244,10 @@ namespace Lucent
                 var source=HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
                 if(source!=null){source.AddHook(DropRegion);WindowBox box;if(WindowState!=WindowState.Maximized&&GetWindowRgnBox(source.Handle,out box)!=0)SetWindowRgn(source.Handle,IntPtr.Zero,true);}
             };
-            // Through November the Vice icon is on from the start, so Windows never sees the plain one first.
-            Icon=!Preferences.SunsetIsSetting(DateTime.Now)?(ImageSource)System.Windows.Media.Imaging.BitmapDecoder.Create(new MemoryStream(ResolutionSwitcher.Brand.SunsetIco()),System.Windows.Media.Imaging.BitmapCreateOptions.None,System.Windows.Media.Imaging.BitmapCacheOption.OnLoad).Frames[0]:System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Lucent.ico")));
+            Icon=System.Windows.Media.Imaging.BitmapFrame.Create(new Uri(Path.Combine(Lucent.Entry.AssetDirectory,"Lucent.ico")));
             InitializeMutablePalette();
             Resources=Design.Resources(Styles);
+            LucentScroller.SetVisible(preferences.ShowScrollbars);
             Resources["AdaptiveControlBrush"]=optionSurface;
             Resources["AdaptiveSelectionBrush"]=selectionSurface;
             Resources["AdaptiveTrackBrush"]=trackSurface;
@@ -209,8 +275,8 @@ namespace Lucent
             BuildNotice();
             statusTimer.Tick+=(sender,args)=>HideStatus();
             saveTimer.Tick+=(s,e)=>{saveTimer.Stop();SavePreferences();};effectTimer.Tick+=(s,e)=>{effectTimer.Stop();UpdateEffects();};
-            profileTimer.Tick+=(s,e)=>{PollProfiles();var ignored=RefreshPlayStates();var sampled=RefreshSystemStats();if(page=="Home"&&!settingsOpen&&IsVisible)RefreshDashboard();};
-            memoryTimer.Tick+=(s,e)=>{if(IsVisible && WindowState!=WindowState.Minimized)RefreshMemoryDashboard();};
+            profileTimer.Tick+=(s,e)=>{PollProfiles();if(movingWindow)return;var ignored=RefreshPlayStates();var sampled=RefreshSystemStats();if(page=="Home"&&!settingsOpen&&IsVisible)RefreshDashboard();};
+            memoryTimer.Tick+=(s,e)=>{if(!movingWindow&&IsVisible&&WindowState!=WindowState.Minimized)RefreshMemoryDashboard();};
             zoomHoldTimer.Tick+=(s,e)=>PollZoomBind();
             HookPalette();
             Loaded+=async (s,e)=>
@@ -287,14 +353,50 @@ namespace Lucent
         {
             var stack=new StackPanel {Margin=new Thickness(0,16,0,5)};
             var heading=Text(title,32,true);
-            stack.Children.Add(Compactable(heading,heading));
+            stack.Children.Add(heading);
             var sub=Text(subtitle,14);
             sub.Foreground=Muted;
             sub.Margin=new Thickness(0,6,0,26);
-            stack.Children.Add(Compactable(sub));
+            stack.Children.Add(sub);
             return stack;
         }
         FrameworkElement SettingsPage(){return PolishedSettingsPage();}
+        // Keep each editor mounted so switching tools preserves unsaved input.
+        FrameworkElement ToolSections(string[] labels,FrameworkElement[] panels,int initial=0,Action<int> changed=null)
+        {
+            var stack=new StackPanel();
+            var bar=new WrapPanel {Margin=new Thickness(0,0,0,10)};
+            stack.Children.Add(bar);
+            var buttons=new List<Button>();
+            var current=initial;
+            Action<int> select=index=>{
+                for(int i=0;i<panels.Length;i++)
+                {
+                    bool selected=i==index;
+                    panels[i].Visibility=selected?Visibility.Visible:Visibility.Collapsed;
+                    buttons[i].Background=selected?Brushes.White:optionSurface;
+                    buttons[i].Foreground=selected?Brushes.Black:Brushes.White;
+                    System.Windows.Automation.AutomationProperties.SetItemStatus(buttons[i],selected?"Selected":"");
+                }
+                current=index;
+                if(changed!=null)changed(index);
+            };
+            for(int i=0;i<labels.Length;i++)
+            {
+                int index=i;
+                var button=Action(labels[i],()=>{if(current!=index)select(index);});
+                button.Padding=new Thickness(15,0,15,0);
+                button.Height=38;
+                button.Margin=new Thickness(0,0,8,6);
+                button.FontSize=13;
+                Design.SetStill(button,true);
+                buttons.Add(button);
+                bar.Children.Add(button);
+                stack.Children.Add(panels[i]);
+            }
+            select(initial);
+            return stack;
+        }
         static Grid ResponsiveColumns(FrameworkElement left,FrameworkElement right,double leftWeight=1)
         {
             var grid=new Grid();grid.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(leftWeight,GridUnitType.Star)});grid.ColumnDefinitions.Add(new ColumnDefinition());
@@ -314,27 +416,26 @@ namespace Lucent
         // The whole app folds down toward the player as it opens (the player grows out of the same place, the bar's cover), and unfolds as it closes.
         readonly ScaleTransform appFold=new ScaleTransform(1,1);
         const double FoldedScale=.6;
-        DispatcherTimer foldSettle;
+        int foldMotion;
         void FoldApp(bool into)
         {
-            // The app is moved as one picture while it folds; drawing all of it again at every step made opening and closing the player lag.
-            workspace.CacheMode=new BitmapCache();
-            if(foldSettle==null){foldSettle=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(520)};foldSettle.Tick+=(s,e)=>{foldSettle.Stop();workspace.CacheMode=null;};}
-            foldSettle.Stop();foldSettle.Start();
-            double from=appFold.ScaleX;
-            var scale=new DoubleAnimation(from,into?FoldedScale:1,TimeSpan.FromMilliseconds(into?400:340)){EasingFunction=new CubicEase{EasingMode=into?EasingMode.EaseIn:EasingMode.EaseOut}};
-            if(!into)scale.Completed+=(s,e)=>{if(!bigPlayerOpen){appFold.BeginAnimation(ScaleTransform.ScaleXProperty,null);appFold.BeginAnimation(ScaleTransform.ScaleYProperty,null);appFold.ScaleX=appFold.ScaleY=1;}};
-            appFold.BeginAnimation(ScaleTransform.ScaleXProperty,scale);appFold.BeginAnimation(ScaleTransform.ScaleYProperty,scale.Clone());
-            Design.Animate(workspace,OpacityProperty,workspace.Opacity,into?0:1,into?330:300);
-        }
-        // A player in a window of its own: the app gives a small nod toward it, as if it had been tucked into the player.
-        void NodApp()
-        {
-            var nod=new DoubleAnimationUsingKeyFrames();
-            nod.KeyFrames.Add(new EasingDoubleKeyFrame(.955,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(170)),new CubicEase{EasingMode=EasingMode.EaseOut}));
-            nod.KeyFrames.Add(new EasingDoubleKeyFrame(1,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(520)),new CubicEase{EasingMode=EasingMode.EaseInOut}));
-            nod.Completed+=(s,e)=>{if(!bigPlayerOpen){appFold.BeginAnimation(ScaleTransform.ScaleXProperty,null);appFold.BeginAnimation(ScaleTransform.ScaleYProperty,null);appFold.ScaleX=appFold.ScaleY=1;}};
-            appFold.BeginAnimation(ScaleTransform.ScaleXProperty,nod);appFold.BeginAnimation(ScaleTransform.ScaleYProperty,nod.Clone());
+            int generation=++foldMotion;
+            double from=appFold.ScaleX,target=into?FoldedScale:1;
+            if(workspace.CacheMode==null)workspace.CacheMode=new BitmapCache(VisualTreeHelper.GetDpi(this).DpiScaleX);
+            var duration=Math.Max(90,(into?400:340)*Math.Abs(target-from)/(1-FoldedScale));
+            var scale=PlayerBar.Smooth(new DoubleAnimation(from,target,TimeSpan.FromMilliseconds(duration)){
+                EasingFunction=new CubicEase{EasingMode=into?EasingMode.EaseIn:EasingMode.EaseOut}});
+            var vertical=scale.Clone();
+            scale.Completed+=(s,e)=>
+            {
+                if(generation!=foldMotion)return;
+                appFold.ScaleX=appFold.ScaleY=target;
+                appFold.BeginAnimation(ScaleTransform.ScaleXProperty,null);appFold.BeginAnimation(ScaleTransform.ScaleYProperty,null);
+                workspace.CacheMode=null;
+            };
+            appFold.BeginAnimation(ScaleTransform.ScaleXProperty,scale);
+            appFold.BeginAnimation(ScaleTransform.ScaleYProperty,vertical);
+            Design.Animate(workspace,OpacityProperty,workspace.Opacity,into?0:1,(int)Math.Min(duration,into?330:300));
         }
         // A copy of what the app last read, for a player to start from (a player changes the track it is given).
         static MediaTrack CopyTrack(MediaTrack t)
@@ -352,6 +453,7 @@ namespace Lucent
         void PopOutBigPlayer()
         {
             if(!preferences.MediaControls)return;
+            if(bigPlayerWindow!=null){bigPlayerWindow.Activate();return;}
             CloseOtherPlayers("window");
             bigPlayerWindow=new BigPlayerWindow(this,TestMode,DockBigPlayer);
             bigPlayerWindow.Closed+=(sender,args)=>{bigPlayerWindow=null;ShowPlayerOpen(bigPlayerButton,bigPlayerOpen);ApplyPlayerBar();};
@@ -362,7 +464,7 @@ namespace Lucent
         }
         void DockBigPlayer()
         {
-            if(bigPlayerWindow!=null)bigPlayerWindow.Close();
+            if(bigPlayerWindow!=null)bigPlayerWindow.CloseImmediately();
             // The main app comes back too, even from the tray or the taskbar: docking is the way back into it. (Closing the player window only closes it.)
             if(!TestMode)BringToFront();
             SetBigPlayerOpen(true);
@@ -422,61 +524,56 @@ namespace Lucent
         void OnSessionEnding(object sender,Microsoft.Win32.SessionEndingEventArgs e){exiting=true;}
         void HideToTray()
         {
-            // The window is gone from the screen on the click; a picture of it, drawn by Windows, shrinks a little and fades (see WindowGhost).
-            // Opening from the tray is the same motion backward (see BringToFront).
+            if(trayLeaving||closing)return;
             int going=++trayMotion;
-            if(TestMode||!IsVisible||WindowState==WindowState.Minimized){ghost.Stop();Hide();}
-            else
+            trayLeaving=true;trayReturning=false;
+            Action finish=()=>
             {
-                bool played=false;
-                try{played=ghost.Play(this,true,()=>{if(going==trayMotion)WindowGhost.Cloak(this,true);},()=>{if(going!=trayMotion)return;Hide();WindowGhost.Cloak(this,false);});}catch(Exception){played=false;}
-                if(!played)Hide();
+                if(going!=trayMotion||closing)return;
+                trayLeaving=false;ghost.Stop();Hide();WindowGhost.Cloak(this,false);
+            };
+            bool played=false;
+            if(!TestMode&&!preferences.PerformanceMode&&IsVisible&&WindowState!=WindowState.Minimized)
+            {
+                try{played=ghost.Play(this,true,()=>
+                {
+                    if(going==trayMotion&&!WindowGhost.Cloak(this,true))finish();
+                },finish);}catch(Exception){}
             }
+            if(!played)finish();
             if(preferences.TrayHintShown||tray==null)return;
             preferences.TrayHintShown=true;SaveSoon();
             try{tray.ShowBalloonTip(5000,"Lucent is still running","It is in the system tray. Click the icon to open it, or right-click it to exit.",Forms.ToolTipIcon.Info);}catch(Exception){}
         }
         void Open(string title){BringToFront();ShowPage(title);}
-        // From the tray the window is made invisible before it is shown, so it does not appear whole for a moment before it starts to grow.
-        // Windows animates the window coming back. Before it shows, the song is read again and its colors are put in place at once, so the window does not
-        // appear with the colors of the song that was playing when it was hidden and then change.
-        bool comingBack;int trayMotion;
+        bool trayLeaving,trayReturning;
+        int trayMotion;
         readonly WindowGhost ghost=new WindowGhost();
-        async void BringToFront()
+        void BringToFront()
         {
-            if(comingBack)return;
-            trayMotion++;
-            if(!TestMode&&(!IsVisible||WindowState==WindowState.Minimized))
-            {
-                comingBack=true;
-                try{await RefreshColorsBeforeShowing();}catch(Exception){}
-                finally{comingBack=false;}
-            }
-            // From the tray the window is shown hidden from the screen (cloaked), and once it has drawn itself its picture grows into place and fades in;
-            // then the real window takes over, exactly where the picture ends.
-            bool fromTray=!IsVisible||ghost.Moving;
+            if(closing||trayReturning)return;
+            bool fromTray=!IsVisible||trayLeaving;
             int coming=++trayMotion;
-            ghost.Stop();
-            if(fromTray&&!TestMode)
-            {
-                WindowGhost.Cloak(this,true);
-                Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;Activate();
-                int frames=0;EventHandler drawn=null;
-                drawn=(s,e)=>
-                {
-                    if(++frames<1)return;
-                    CompositionTarget.Rendering-=drawn;
-                    if(coming!=trayMotion)return;
-                    bool played=false;
-                    try{played=ghost.Play(this,false,null,()=>{if(coming==trayMotion)WindowGhost.Cloak(this,false);});}catch(Exception){played=false;}
-                    if(!played)WindowGhost.Cloak(this,false);
-                };
-                CompositionTarget.Rendering+=drawn;
-                return;
-            }
-            Show();
-            if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
+            trayLeaving=false;
+            trayReturning=fromTray&&!TestMode&&!preferences.PerformanceMode&&WindowGhost.Cloak(this,true);
+            Show();if(WindowState==WindowState.Minimized)WindowState=WindowState.Normal;
             Activate();
+            Action finish=()=>
+            {
+                if(closing||coming!=trayMotion)return;
+                trayReturning=false;
+                if(!TestMode&&fromTray)WindowGhost.Cloak(this,false);
+                if(fromTray&&!TestMode)Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(async()=>await ReadAmbientMedia()));
+            };
+            if(!trayReturning){ghost.Stop();finish();return;}
+            // Wait for the first layout pass, never for network or media reads.
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>
+            {
+                if(closing||coming!=trayMotion)return;
+                bool played=false;
+                try{played=ghost.Play(this,false,null,finish);}catch(Exception){}
+                if(!played){ghost.Stop();finish();}
+            }));
         }
         internal static string ActivationSignal="Local\\Lucent.Activate";
         EventWaitHandle activationSignal;RegisteredWaitHandle activationWait;
@@ -493,9 +590,11 @@ namespace Lucent
         }
         void SavePreferences()
         {
-            try{StateStore.Save(preferences);}
+            var liveCrosshair=preferences.Crosshair;
+            try{RestoreCrosshairBeforeSaving();StateStore.Save(preferences);}
             catch(IOException error){SetStatus("Settings could not be saved: "+error.Message);}
             catch(UnauthorizedAccessException error){SetStatus("Settings could not be saved: "+error.Message);}
+            finally{preferences.Crosshair=liveCrosshair;}
         }
         [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
         static extern int DwmSetWindowAttribute(IntPtr window,int attribute,ref int value,int size);
@@ -511,10 +610,28 @@ namespace Lucent
         // screen the window needs no clipping, so the region is taken off again whenever it comes back. (Maximized, it keeps the region that trims
         // the edges hanging past the screen.)
         bool regionCheck;
+        internal bool movingWindow;
         IntPtr DropRegion(IntPtr window,int message,IntPtr wParam,IntPtr lParam,ref bool handled)
         {
+            if(message==0x0231||message==0x0232) // WM_ENTERSIZEMOVE / WM_EXITSIZEMOVE
+            {
+                movingWindow=message==0x0231;
+                // Windows moves the existing surface. Avoid repainting the glass
+                // for embedded progress updates until the native move loop ends.
+                if(playerBar!=null)playerBar.Core.UpdateProgressFrames();
+                if(bigPlayerView!=null)bigPlayerView.Core.UpdateProgressFrames();
+                HoldFlowForShell();
+                UpdateBackgroundPlayback();
+            }
             if(message==0x0047&&!regionCheck&&WindowState!=WindowState.Maximized)
             {
+                // A plain move cannot change the resize region. Avoid queueing a
+                // high-priority dispatcher operation on every mouse sample.
+                if(lParam!=IntPtr.Zero)
+                {
+                    int flags=System.Runtime.InteropServices.Marshal.ReadInt32(lParam,2*IntPtr.Size+16);
+                    if((flags&0x21)==1)return IntPtr.Zero; // SWP_NOSIZE, no SWP_FRAMECHANGED
+                }
                 regionCheck=true;
                 Dispatcher.BeginInvoke(new Action(()=>
                 {
@@ -559,23 +676,23 @@ namespace Lucent
         // ---- Notices: a card that drops in from the top like a phone notification, waits, and slides back out.
         readonly Border statusCard=new Border();
         readonly TextBlock statusTitle=new TextBlock();
-        readonly TranslateTransform statusSlide=new TranslateTransform(0,-110);
+        readonly TranslateTransform statusSlide=new TranslateTransform(0,-6);
         bool statusShown;
         void BuildNotice()
         {
-            statusTitle.FontSize=15;statusTitle.FontWeight=FontWeights.Bold;statusTitle.FontFamily=Design.DisplayFont;statusTitle.Foreground=Brushes.White;statusTitle.Visibility=Visibility.Collapsed;statusTitle.Margin=new Thickness(0,0,0,2);
-            status.FontSize=14;status.FontWeight=FontWeights.Medium;status.FontFamily=Design.Font;status.Foreground=Brushes.White;status.TextWrapping=TextWrapping.Wrap;status.MaxWidth=470;status.TextAlignment=TextAlignment.Left;
+            statusTitle.FontSize=14;statusTitle.FontWeight=FontWeights.Bold;statusTitle.FontFamily=Design.DisplayFont;statusTitle.Foreground=Brushes.White;statusTitle.Visibility=Visibility.Collapsed;statusTitle.Margin=new Thickness(0,0,0,2);
+            status.FontSize=13;status.FontWeight=FontWeights.SemiBold;status.FontFamily=Design.Font;status.Foreground=Brushes.White;status.TextWrapping=TextWrapping.Wrap;status.MaxWidth=470;status.TextAlignment=TextAlignment.Left;
             var words=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
             words.Children.Add(statusTitle);words.Children.Add(status);
-            var mark=Art.Logo(28);mark.Margin=new Thickness(0,0,15,0);mark.VerticalAlignment=VerticalAlignment.Center;
+            var mark=Art.Logo(20);mark.Margin=new Thickness(0,0,8,0);mark.VerticalAlignment=VerticalAlignment.Center;
             var row=new DockPanel();DockPanel.SetDock(mark,Dock.Left);row.Children.Add(mark);row.Children.Add(words);
             statusCard.Child=row;
-            statusCard.Background=new SolidColorBrush(Color.FromArgb(178,30,30,32));
+            statusCard.Background=new SolidColorBrush(Color.FromArgb(224,30,30,32));
             statusCard.BorderThickness=new Thickness(0); // no border: the notice is a see-through card
-            statusCard.CornerRadius=new CornerRadius(22);statusCard.Padding=new Thickness(18,14,24,14);
-            statusCard.Effect=new System.Windows.Media.Effects.DropShadowEffect {BlurRadius=30,ShadowDepth=8,Opacity=.55,Color=Colors.Black};
-            // The notice sits in the empty spot at the top right, between the tabs and the window buttons.
-            statusCard.HorizontalAlignment=HorizontalAlignment.Right;statusCard.VerticalAlignment=VerticalAlignment.Top;statusCard.Margin=new Thickness(0,10,148,0);statusCard.MaxWidth=300;
+            statusCard.CornerRadius=new CornerRadius(11);statusCard.Padding=new Thickness(10,8,14,8);
+            statusCard.Effect=new System.Windows.Media.Effects.DropShadowEffect {BlurRadius=14,ShadowDepth=3,Opacity=.28,Color=Colors.Black};
+            // Keep notifications below the navigation and window controls.
+            statusCard.HorizontalAlignment=HorizontalAlignment.Right;statusCard.VerticalAlignment=VerticalAlignment.Top;statusCard.Margin=new Thickness(12,50,16,0);statusCard.MaxWidth=340;
             statusCard.RenderTransform=statusSlide;statusCard.Visibility=Visibility.Collapsed;statusCard.IsHitTestVisible=false;
             Panel.SetZIndex(statusCard,10);root.Children.Add(statusCard);
         }
@@ -584,12 +701,12 @@ namespace Lucent
         void TintNotice()
         {
             var neutral=Color.FromRgb(46,46,48);
-            Color accent=Adaptive?ColorAccent:neutral;
+            Color accent=Adaptive?mediaAccent:neutral;
             double strength=Adaptive?Math.Max(0,Math.Min(1,preferences.ThemeIntensity)):0;
             double lift=accent==neutral?0:.20+.45*strength;
             var dark=Color.FromRgb(26,26,28);
             var tinted=Mix(dark,Mix(Colors.Black,accent,.78),lift);
-            statusCard.Background=new SolidColorBrush(Color.FromArgb(178,tinted.R,tinted.G,tinted.B));
+            statusCard.Background=new SolidColorBrush(Color.FromArgb(224,tinted.R,tinted.G,tinted.B));
             var edge=Mix(Color.FromRgb(120,120,124),accent,accent==neutral?0:.7);
             statusCard.BorderBrush=null;
         }
@@ -599,10 +716,10 @@ namespace Lucent
             if(!statusShown)return;
             statusShown=false;
             if(TestMode){statusCard.Visibility=Visibility.Collapsed;return;}
-            var leave=new DoubleAnimation(-110,TimeSpan.FromMilliseconds(260)){EasingFunction=new CubicEase {EasingMode=EasingMode.EaseIn}};
+            var leave=new DoubleAnimation(-6,TimeSpan.FromMilliseconds(150)){EasingFunction=new CubicEase {EasingMode=EasingMode.EaseIn}};
             leave.Completed+=(s,e)=>{if(!statusShown)statusCard.Visibility=Visibility.Collapsed;};
             statusSlide.BeginAnimation(TranslateTransform.YProperty,leave);
-            statusCard.BeginAnimation(OpacityProperty,new DoubleAnimation(0,TimeSpan.FromMilliseconds(240)));
+            statusCard.BeginAnimation(OpacityProperty,new DoubleAnimation(0,TimeSpan.FromMilliseconds(150)));
         }
         void SetStatus(string value){ShowNotice(null,value,3);}
         // title is an optional bold first line; seconds is how long it stays.
@@ -612,13 +729,13 @@ namespace Lucent
             statusTitle.Text=title??"";statusTitle.Visibility=string.IsNullOrEmpty(title)?Visibility.Collapsed:Visibility.Visible;
             status.Text=body;status.Foreground=string.IsNullOrEmpty(title)?Brushes.White:new SolidColorBrush(Color.FromArgb(205,255,255,255));
             TintNotice();
-            bool already=statusShown;statusShown=true;
+            bool already=statusCard.Visibility==Visibility.Visible;statusShown=true;
             statusCard.Visibility=Visibility.Visible;
             if(TestMode){statusSlide.BeginAnimation(TranslateTransform.YProperty,null);statusSlide.Y=0;statusCard.BeginAnimation(OpacityProperty,null);statusCard.Opacity=1;}
             else
             {
-                statusSlide.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(already?statusSlide.Y:-110,0,TimeSpan.FromMilliseconds(520)){EasingFunction=new BackEase {EasingMode=EasingMode.EaseOut,Amplitude=.55}});
-                statusCard.BeginAnimation(OpacityProperty,new DoubleAnimation(already?statusCard.Opacity:0,1,TimeSpan.FromMilliseconds(220)));
+                statusSlide.BeginAnimation(TranslateTransform.YProperty,new DoubleAnimation(already?statusSlide.Y:-6,0,TimeSpan.FromMilliseconds(190)){EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut}});
+                statusCard.BeginAnimation(OpacityProperty,new DoubleAnimation(already?statusCard.Opacity:0,1,TimeSpan.FromMilliseconds(190)));
             }
             statusTimer.Interval=TimeSpan.FromSeconds(seconds);statusTimer.Start();
         }
@@ -635,6 +752,7 @@ namespace Lucent
                 return;
             }
             closing=true;
+            RestoreAfterGame();
             CloseStretch();
             CloseGameSession();
             Microsoft.Win32.SystemEvents.SessionEnding-=OnSessionEnding;
@@ -646,8 +764,9 @@ namespace Lucent
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=OnDisplaySettingsChanged;
             if(activationWait!=null)activationWait.Unregister(null);
             if(activationSignal!=null)activationSignal.Dispose();
-            if(mediaPlayer!=null)mediaPlayer.Close();
-            if(bigPlayerWindow!=null)bigPlayerWindow.Close();
+            trayMotion++;ghost.Dispose();
+            if(mediaPlayer!=null)mediaPlayer.CloseImmediately();
+            if(bigPlayerWindow!=null)bigPlayerWindow.CloseImmediately();
             bigPlayerView.Core.Stop();
             playerBar.Core.Stop();
             DisableEffects();
@@ -688,7 +807,6 @@ namespace Lucent
             var panel=new StackPanel {Margin=new Thickness(22,19,22,19)};
             var heading=Text(title,20,true);
             panel.Children.Add(heading);
-            Compactable(panel,heading);
             if(!string.IsNullOrEmpty(subtitle)){var hint=Text(subtitle,13);hint.Foreground=Muted;panel.Children.Add(hint);}
             var border=new Border
             {
@@ -696,7 +814,6 @@ namespace Lucent
                 BorderBrush=null,
                 BorderThickness=new Thickness(0),CornerRadius=new CornerRadius(16),Margin=new Thickness(0,0,0,14),Child=neutral?(UIElement)panel:Design.Glass(panel,16)
             };
-            Compactable(border);
             var holder=new StackPanel();holder.Children.Add(border);return new SectionPanel(panel,holder);
         }
         // SectionPanel forwards added children into its bordered content.
@@ -722,86 +839,6 @@ namespace Lucent
             Func<int, byte> channel = j => (byte)Math.Round(255 * Math.Max(0, Math.Min(1, m[j] + m[5 + j] + m[10 + j] + m[20 + j])));
             return Color.FromRgb(channel(0), channel(1), channel(2));
         }
-        void AddSlider(StackPanel section, string label, double min, double max, double value, Action<double> change, string suffix)
-        {
-            var parent = section is SectionPanel ? ((SectionPanel)section).Content : section;
-            bool hero = label == "Vibrance";
-            bool eyeCare = label == "Red Filter" || label == "Screen Dim";
-            string format = suffix == "×" ? "0.0" : "0";
-            var number = Text(value.ToString(format) + suffix, hero ? 44 : 18, true);
-            number.VerticalAlignment = VerticalAlignment.Center;
-            var slider = new Slider
-            {
-                Minimum = min, Maximum = max, Value = value,
-                Height = hero ? 58 : 48,
-                Margin = eyeCare ? new Thickness(8, 2, 12, 2) : new Thickness(0, 5, 0, 8),
-                SmallChange = suffix == "×" ? .1 : 1, ToolTip = label, IsMoveToPointEnabled=true
-            };
-            sliders[label] = slider;
-            if (eyeCare)
-            {
-                var row = new Grid();
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(122) });
-                row.ColumnDefinitions.Add(new ColumnDefinition());
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(84) });
-                var caption = IconLabel(label=="Red Filter"?"Sun":"Dim",label,14);
-                caption.VerticalAlignment = VerticalAlignment.Center;
-                row.Children.Add(caption);
-                Grid.SetColumn(slider, 1);
-                row.Children.Add(slider);
-                Grid.SetColumn(number, 2);
-                number.HorizontalAlignment = HorizontalAlignment.Right;
-                row.Children.Add(number);
-                if (label == "Red Filter")
-                {
-                    // What white looks like through the filter at this strength, so the yellow, orange and red can be seen without turning it on.
-                    var swatch = new Border { Width = 22, Height = 22, CornerRadius = new CornerRadius(7), HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Background = new SolidColorBrush(WarmSwatch(value)), ToolTip = "White through this filter" };
-                    Grid.SetColumn(swatch, 2);
-                    row.Children.Add(swatch);
-                    slider.ValueChanged += (s, e) => swatch.Background = new SolidColorBrush(WarmSwatch(slider.Value));
-                }
-                parent.Children.Add(row);
-            }
-            else
-            {
-                var row = new DockPanel();
-                DockPanel.SetDock(number, Dock.Right);
-                row.Children.Add(number);
-                if (hero)
-                {
-                    parent.Children.RemoveAt(0);
-                    var heading = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                    heading.Children.Add(Art.Icon("Vibrance", 28));
-                    heading.Children.Add(Text(label, 24, true));
-                    row.Children.Add(heading);
-                    parent.Children.Insert(0, row);
-                }
-                else
-                {
-                    row.Children.Add(Text(label, 15));
-                    parent.Children.Add(row);
-                }
-                parent.Children.Add(slider);
-            }
-            var glow = new System.Windows.Media.Effects.DropShadowEffect { Color = Colors.White, ShadowDepth = 0 };
-            slider.Effect = null;
-            Action updateGlow = () =>
-            {
-                double power = (slider.Value - min) / (max - min);
-                // Vibrance stays plain: a white number and no glow, whatever the value.
-                if (hero) return;
-                glow.BlurRadius = 8 + power * 20;
-                glow.Opacity = .14 + power * .43;
-            };
-            updateGlow();
-            slider.ValueChanged += (sender, args) =>
-            {
-                number.Text = slider.Value.ToString(format) + suffix;
-                change(slider.Value);
-                updateGlow();
-                Changed();
-            };
-        }
         Button Action(string text,Action action)
         {
             var button=new Button {Content=text,Padding=new Thickness(14,10,14,10),Margin=new Thickness(0,4,7,4),HorizontalAlignment=HorizontalAlignment.Left};
@@ -820,7 +857,7 @@ namespace Lucent
         }
         CheckBox Toggle(string text,bool value,Action<bool> change)
         {
-            var check=Compactable(new CheckBox {Content=text,IsChecked=value,Margin=new Thickness(0,11,0,11),Style=(Style)Resources["ToggleStyle"]});
+            var check=new CheckBox {Content=text,IsChecked=value,Margin=new Thickness(0,11,0,11),Style=(Style)Resources["ToggleStyle"]};
             check.Click+=(s,e)=>
             {
                 try
@@ -833,20 +870,6 @@ namespace Lucent
                     Message(error.Message);
                 }
             };
-            return check;
-        }
-        CheckBox AutoToggle(string title)
-        {
-            var check=Toggle(title,preferences.AutoProfiles,value=>
-            {
-                preferences.AutoProfiles=value;
-                foreach(var other in autoChecks)other.IsChecked=value;
-                lastAutoProfile=null;
-                if(!value)RestoreAfterGame();
-                if(!value&&activeProfile!="Desktop")LoadLook(preferences.Desktop,"Desktop");
-                SaveSoon();
-            });
-            autoChecks.Add(check);
             return check;
         }
         const string Styles=@"<ResourceDictionary xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml'>
@@ -874,9 +897,11 @@ namespace Lucent
                 <ToggleButton FocusVisualStyle='{x:Null}' IsChecked='{Binding IsExpanded,RelativeSource={RelativeSource TemplatedParent}}'>
                     <ToggleButton.Template><ControlTemplate TargetType='ToggleButton'>
                         <Border x:Name='Surface' Background='#402D2D2D' CornerRadius='8' Padding='14,12'>
-                            <DockPanel><ContentPresenter x:Name='Arrow' Content='›' TextElement.FontSize='22' TextElement.Foreground='White' DockPanel.Dock='Right'/><ContentPresenter Content='Outline' TextElement.Foreground='White' TextElement.FontSize='16' VerticalAlignment='Center'/></DockPanel>
+                            <DockPanel><Path x:Name='Arrow' DockPanel.Dock='Right' Data='M1,1.5 L6,6.5 L11,1.5' Stroke='#E0FFFFFF' StrokeThickness='1.8' StrokeLineJoin='Round' StrokeStartLineCap='Round' StrokeEndLineCap='Round' Width='12' Height='8' VerticalAlignment='Center' UseLayoutRounding='False'/><ContentPresenter Content='Outline' TextElement.Foreground='White' TextElement.FontSize='16' VerticalAlignment='Center'/></DockPanel>
                         </Border><ControlTemplate.Triggers>
-                            <Trigger Property='IsChecked' Value='True'><Setter TargetName='Arrow' Property='Content' Value='⌄'/></Trigger>
+                            <Trigger Property='IsChecked' Value='True'>
+                                <Setter TargetName='Arrow' Property='Data' Value='M1,6.5 L6,1.5 L11,6.5'/>
+                            </Trigger>
                             <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='Surface' Property='Background' Value='#70555555'/></Trigger>
                             <Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='Surface' Property='Background' Value='#70555555'/></Trigger>
                         </ControlTemplate.Triggers>
@@ -902,11 +927,54 @@ namespace Lucent
                 </ControlTemplate.Triggers>
             </ControlTemplate></Setter.Value></Setter>
         </Style>
-        <Style TargetType='TextBox'><Setter Property='Background' Value='#242424'/><Setter Property='Foreground' Value='White'/><Setter Property='CaretBrush' Value='White'/><Setter Property='BorderBrush' Value='#AA555555'/><Setter Property='Padding' Value='10'/></Style>
-        <Style TargetType='ComboBox'><Setter Property='Foreground' Value='White'/><Setter Property='Background' Value='{DynamicResource AdaptiveControlBrush}'/><Setter Property='Padding' Value='10'/><Setter Property='Margin' Value='0,5,0,8'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBox'><Grid><Border Background='{TemplateBinding Background}' BorderBrush='#2EFFFFFF' BorderThickness='1' CornerRadius='10'/><Border x:Name='Glow' Background='#14FFFFFF' CornerRadius='10' Opacity='0' IsHitTestVisible='False'/><ContentPresenter Content='{TemplateBinding SelectionBoxItem}' ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}' Margin='12,8,35,8' IsHitTestVisible='False' VerticalAlignment='Center'/><ToggleButton Focusable='False' IsChecked='{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}'><ToggleButton.Template><ControlTemplate TargetType='ToggleButton'><Border Background='Transparent'><ContentPresenter Content='⌄' TextElement.Foreground='#D0D0D0' HorizontalAlignment='Right' VerticalAlignment='Center' Margin='0,0,12,2'/></Border></ControlTemplate></ToggleButton.Template></ToggleButton><Popup x:Name='PART_Popup' IsOpen='{TemplateBinding IsDropDownOpen}' Placement='Bottom' AllowsTransparency='True' PopupAnimation='Fade'><Border Background='{DynamicResource AdaptiveTooltipBrush}' BorderBrush='#505050' BorderThickness='1' CornerRadius='7' MinWidth='{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}' MaxHeight='360'><ScrollViewer CanContentScroll='True' VerticalScrollBarVisibility='Hidden'><ItemsPresenter/></ScrollViewer></Border></Popup></Grid><ControlTemplate.Triggers><EventTrigger RoutedEvent='MouseEnter'><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Glow' Storyboard.TargetProperty='Opacity' To='1' Duration='0:0:.1'/></Storyboard></BeginStoryboard></EventTrigger><EventTrigger RoutedEvent='MouseLeave'><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Glow' Storyboard.TargetProperty='Opacity' To='0' Duration='0:0:.16'/></Storyboard></BeginStoryboard></EventTrigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
-        <Style TargetType='ComboBoxItem'><Setter Property='Foreground' Value='White'/><Setter Property='Padding' Value='12,9'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBoxItem'><Border x:Name='B' Background='Transparent' Padding='{TemplateBinding Padding}'><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property='IsHighlighted' Value='True'><Setter TargetName='B' Property='Background' Value='{DynamicResource AdaptiveSelectionBrush}'/></Trigger><Trigger Property='IsSelected' Value='True'><Setter TargetName='B' Property='Background' Value='{DynamicResource AdaptiveSelectionBrush}'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
+        <Style TargetType='TextBox'><Setter Property='FocusVisualStyle' Value='{DynamicResource LucentFocus}'/><Setter Property='Background' Value='#242424'/><Setter Property='Foreground' Value='White'/><Setter Property='CaretBrush' Value='White'/><Setter Property='BorderBrush' Value='#AA555555'/><Setter Property='Padding' Value='10'/></Style>
+        <Style TargetType='ComboBox'><Setter Property='FocusVisualStyle' Value='{DynamicResource LucentFocus}'/>
+            <Setter Property='Foreground' Value='White'/><Setter Property='Background' Value='{DynamicResource AdaptiveControlBrush}'/>
+            <Setter Property='Padding' Value='10'/><Setter Property='Margin' Value='0,5,0,8'/>
+            <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBox'>
+                <Grid>
+                    <Border x:Name='Frame' Background='{TemplateBinding Background}' CornerRadius='10'/>
+                    <Border x:Name='Glow' Background='#14FFFFFF' CornerRadius='10' Opacity='0' IsHitTestVisible='False'/>
+                    <ContentPresenter Content='{TemplateBinding SelectionBoxItem}' ContentTemplate='{TemplateBinding SelectionBoxItemTemplate}' Margin='12,8,36,8' IsHitTestVisible='False' VerticalAlignment='Center'/>
+                    <ToggleButton Focusable='False' Cursor='Hand' IsChecked='{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}'>
+                        <ToggleButton.Template><ControlTemplate TargetType='ToggleButton'>
+                            <Border Background='Transparent' Padding='0,0,14,0'><Grid HorizontalAlignment='Right'><Path x:Name='Arrow' DockPanel.Dock='Right' Data='M1,1.5 L6,6.5 L11,1.5' Stroke='#E0FFFFFF' StrokeThickness='1.8' StrokeLineJoin='Round' StrokeStartLineCap='Round' StrokeEndLineCap='Round' Width='12' Height='8' VerticalAlignment='Center' UseLayoutRounding='False'/></Grid></Border>
+                            <ControlTemplate.Triggers><Trigger Property='IsChecked' Value='True'>
+                                <Setter TargetName='Arrow' Property='Data' Value='M1,6.5 L6,1.5 L11,6.5'/>
+                            </Trigger></ControlTemplate.Triggers>
+                        </ControlTemplate></ToggleButton.Template>
+                    </ToggleButton>
+                    <Popup x:Name='PART_Popup' IsOpen='{TemplateBinding IsDropDownOpen}' Placement='Bottom' AllowsTransparency='True' PopupAnimation='Fade'>
+                        <Border Background='#FF1A1A1D' CornerRadius='13' Padding='5' Margin='0,4' MinWidth='{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}' MaxHeight='360'>
+                            <ScrollViewer CanContentScroll='True' VerticalScrollBarVisibility='{DynamicResource LucentScrollMode}'><ItemsPresenter/></ScrollViewer>
+                        </Border>
+                    </Popup>
+                </Grid>
+                <ControlTemplate.Triggers>
+                    <Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='.45'/></Trigger>
+                    <EventTrigger RoutedEvent='MouseEnter'><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Glow' Storyboard.TargetProperty='Opacity' To='1' Duration='0:0:.1'/></Storyboard></BeginStoryboard></EventTrigger>
+                    <EventTrigger RoutedEvent='MouseLeave'><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Glow' Storyboard.TargetProperty='Opacity' To='0' Duration='0:0:.16'/></Storyboard></BeginStoryboard></EventTrigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
+        <Style TargetType='ComboBoxItem'><Setter Property='FocusVisualStyle' Value='{DynamicResource LucentFocus}'/>
+            <Setter Property='Foreground' Value='White'/><Setter Property='Padding' Value='10,9'/><Setter Property='Cursor' Value='Hand'/>
+            <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBoxItem'>
+                <Border x:Name='Item' CornerRadius='8' Background='Transparent' Margin='0,1' Padding='{TemplateBinding Padding}'>
+                    <DockPanel>
+                        <Path x:Name='Check' DockPanel.Dock='Right' Margin='14,0,2,0' VerticalAlignment='Center' Opacity='0' Data='M1,6 L5,10 L13,2' Stroke='White' StrokeThickness='1.8' StrokeLineJoin='Round' StrokeStartLineCap='Round' StrokeEndLineCap='Round'/>
+                        <ContentPresenter VerticalAlignment='Center'/>
+                    </DockPanel>
+                </Border>
+                <ControlTemplate.Triggers>
+                    <Trigger Property='IsSelected' Value='True'><Setter TargetName='Item' Property='Background' Value='{DynamicResource AdaptiveSelectionBrush}'/><Setter TargetName='Check' Property='Opacity' Value='1'/></Trigger>
+                    <Trigger Property='IsHighlighted' Value='True'><Setter TargetName='Item' Property='Background' Value='#28FFFFFF'/></Trigger>
+                    <Trigger Property='IsEnabled' Value='False'><Setter Property='Opacity' Value='.4'/></Trigger>
+                </ControlTemplate.Triggers>
+            </ControlTemplate></Setter.Value></Setter>
+        </Style>
         <Style TargetType='CheckBox'><Setter Property='Foreground' Value='White'/></Style>
-        <Style x:Key='ToggleStyle' TargetType='CheckBox'><Setter Property='FocusVisualStyle' Value='{x:Null}'/><Setter Property='Foreground' Value='White'/><Setter Property='Cursor' Value='Hand'/><Setter Property='MinHeight' Value='38'/><Setter Property='FontSize' Value='14'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='CheckBox'><DockPanel LastChildFill='True'><Border x:Name='Track' DockPanel.Dock='Right' Width='34' Height='19' CornerRadius='10' Margin='16,0,0,0'><Border.Background><SolidColorBrush Color='#3C3C3C'/></Border.Background><Ellipse x:Name='Knob' Width='13' Height='13' HorizontalAlignment='Left' Margin='3,0,3,0'><Ellipse.Fill><SolidColorBrush Color='#C0C0C0'/></Ellipse.Fill><Ellipse.RenderTransform><TranslateTransform/></Ellipse.RenderTransform></Ellipse></Border><ContentPresenter VerticalAlignment='Center'/></DockPanel><ControlTemplate.Triggers><Trigger Property='IsChecked' Value='True'><Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(UIElement.RenderTransform).(TranslateTransform.X)' To='15' Duration='0:0:.46'><DoubleAnimation.EasingFunction><ElasticEase EasingMode='EaseOut' Oscillations='1' Springiness='6'/></DoubleAnimation.EasingFunction></DoubleAnimation><DoubleAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='Width' From='13' To='17' Duration='0:0:.08' AutoReverse='True'><DoubleAnimation.EasingFunction><SineEase EasingMode='EaseOut'/></DoubleAnimation.EasingFunction></DoubleAnimation><ColorAnimation Storyboard.TargetName='Track' Storyboard.TargetProperty='(Border.Background).(SolidColorBrush.Color)' To='White' Duration='0:0:.14'/><ColorAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(Shape.Fill).(SolidColorBrush.Color)' To='#171717' Duration='0:0:.14'/></Storyboard></BeginStoryboard></Trigger.EnterActions><Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(UIElement.RenderTransform).(TranslateTransform.X)' To='0' Duration='0:0:.17'><DoubleAnimation.EasingFunction><BackEase EasingMode='EaseOut' Amplitude='.5'/></DoubleAnimation.EasingFunction></DoubleAnimation><ColorAnimation Storyboard.TargetName='Track' Storyboard.TargetProperty='(Border.Background).(SolidColorBrush.Color)' To='#3C3C3C' Duration='0:0:.14'/><ColorAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(Shape.Fill).(SolidColorBrush.Color)' To='#C0C0C0' Duration='0:0:.14'/></Storyboard></BeginStoryboard></Trigger.ExitActions></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
+        <Style x:Key='ToggleStyle' TargetType='CheckBox'><Setter Property='FocusVisualStyle' Value='{x:Null}'/><Setter Property='Foreground' Value='White'/><Setter Property='Cursor' Value='Hand'/><Setter Property='MinHeight' Value='38'/><Setter Property='FontSize' Value='14'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='CheckBox'><DockPanel LastChildFill='True'><Border x:Name='Track' DockPanel.Dock='Right' Width='34' Height='19' CornerRadius='10' Margin='16,0,0,0'><Border.Background><SolidColorBrush Color='#3C3C3C'/></Border.Background><Ellipse x:Name='Knob' Width='13' Height='13' HorizontalAlignment='Left' Margin='3,0,3,0'><Ellipse.Fill><SolidColorBrush Color='#C0C0C0'/></Ellipse.Fill><Ellipse.RenderTransform><TranslateTransform/></Ellipse.RenderTransform></Ellipse></Border><ContentPresenter VerticalAlignment='Center'/></DockPanel><ControlTemplate.Triggers><Trigger Property='IsChecked' Value='True'><Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(UIElement.RenderTransform).(TranslateTransform.X)' To='15' Duration='0:0:.16'><DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseInOut'/></DoubleAnimation.EasingFunction></DoubleAnimation><ColorAnimation Storyboard.TargetName='Track' Storyboard.TargetProperty='(Border.Background).(SolidColorBrush.Color)' To='White' Duration='0:0:.14'/><ColorAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(Shape.Fill).(SolidColorBrush.Color)' To='#171717' Duration='0:0:.14'/></Storyboard></BeginStoryboard></Trigger.EnterActions><Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(UIElement.RenderTransform).(TranslateTransform.X)' To='0' Duration='0:0:.16'><DoubleAnimation.EasingFunction><CubicEase EasingMode='EaseInOut'/></DoubleAnimation.EasingFunction></DoubleAnimation><ColorAnimation Storyboard.TargetName='Track' Storyboard.TargetProperty='(Border.Background).(SolidColorBrush.Color)' To='#3C3C3C' Duration='0:0:.14'/><ColorAnimation Storyboard.TargetName='Knob' Storyboard.TargetProperty='(Shape.Fill).(SolidColorBrush.Color)' To='#C0C0C0' Duration='0:0:.14'/></Storyboard></BeginStoryboard></Trigger.ExitActions></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style>
         <Style TargetType='ScrollBar'><Setter Property='Background' Value='#101010'/><Setter Property='Width' Value='9'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ScrollBar'><Grid Background='{TemplateBinding Background}'><Track x:Name='PART_Track' IsDirectionReversed='True'><Track.DecreaseRepeatButton><RepeatButton Opacity='0' Command='ScrollBar.PageUpCommand'/></Track.DecreaseRepeatButton><Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType='Thumb'><Border Margin='2' Background='#555555' CornerRadius='3'/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb><Track.IncreaseRepeatButton><RepeatButton Opacity='0' Command='ScrollBar.PageDownCommand'/></Track.IncreaseRepeatButton></Track></Grid></ControlTemplate></Setter.Value></Setter></Style>
         <Style TargetType='Slider'><Setter Property='FocusVisualStyle' Value='{x:Null}'/><Setter Property='Height' Value='48'/><Setter Property='IsMoveToPointEnabled' Value='True'/><Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Slider'><Grid VerticalAlignment='Center' Height='40'><Border Height='12' Background='#353535' CornerRadius='6'/><Track x:Name='PART_Track'><Track.DecreaseRepeatButton><RepeatButton Command='Slider.DecreaseLarge' BorderThickness='0' Height='12' Focusable='False'><RepeatButton.Template><ControlTemplate TargetType='RepeatButton'><Border x:Name='Fill' CornerRadius='6' Margin='0,0,-12,0'><Border.Background><LinearGradientBrush StartPoint='0,0' EndPoint='1,0'><GradientStop Color='#686868' Offset='0'/><GradientStop Color='White' Offset='1'/></LinearGradientBrush></Border.Background></Border><ControlTemplate.Triggers><Trigger Property='ActualWidth' Value='0'><Setter TargetName='Fill' Property='Visibility' Value='Hidden'/></Trigger></ControlTemplate.Triggers></ControlTemplate></RepeatButton.Template></RepeatButton></Track.DecreaseRepeatButton><Track.Thumb><Thumb Width='30' Height='40'><Thumb.Template><ControlTemplate TargetType='Thumb'><Ellipse x:Name='Knob' Width='27' Height='27' Fill='White'/>
 <ControlTemplate.Triggers>

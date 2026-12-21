@@ -11,7 +11,7 @@ namespace Lucent
         public const double MinimumVibrance = 100;
         public const double MaximumVibrance = 300;
         // Zoom never goes below this, so it is always plain that zoom is on.
-        public const double MinimumZoom = 1.25,MaximumZoom = 4;
+        public const double MinimumZoom = 1.1,MaximumZoom = 4;
         private double saturation = MinimumVibrance;
 
         // Keep the XML element name used by existing desktop and game profiles.
@@ -21,11 +21,11 @@ namespace Lucent
             set { saturation = double.IsNaN(value) ? MinimumVibrance : Math.Max(MinimumVibrance, Math.Min(MaximumVibrance, value)); }
         }
 
-        public double Red=0,Dim=0,DarkStrength=0,BlackLevel=0,Zoom=2,ZoomSharpness=30,PopStrength=60,RadarSensitivity=60,RadarOpacity=100;
+        public double Red=0,Dim=0,DarkStrength=0,BlackLevel=0,Zoom=2,ZoomSharpness=30,RadarSensitivity=60,RadarOpacity=100;
         // How much of the color blindness aid is applied: 100 is the full aid, 0 none (profiles saved before this existed have the full aid).
         public double VisionStrength=100;
-        public string Vision="Normal",DarkColor="Green",PopColor="Off",RadarSize="Medium",RadarPlace="Center";
-        // How zoom is sharpened: Adaptive (follows how far it is zoomed and leaves noise and strong edges alone), Manual (the Sharpness slider) or Off.
+        public string Vision="Normal",DarkColor="Green",RadarSize="Medium",RadarPlace="Center";
+        // Keep legacy fields for saved profiles and sharing. Shader zoom now adapts automatically.
         public string ZoomSharp="Adaptive";
         // Smart shadows lift the dark parts per pixel on the GPU instead of brightening everything through the display. ZoomFollow magnifies around the pointer.
         // DarkSmart is always true now: Night Vision has only the Smart shadows way (settings from before are moved to it when read).
@@ -59,25 +59,44 @@ namespace Lucent
         public string Name="New profile",Executable="",Launch="";
         public Look Look=new Look();
         // What else a game's profile sets while the game runs, each only when switched on, and put back when it closes:
-        // the main display's resolution (same refresh rate), and a crosshair of its own (shown or hidden).
+        // display mode, window stretch, audio levels, game session choices and crosshair.
         public bool UseResolution=false;public int ResolutionWidth,ResolutionHeight;
+        public bool RestoreDisplayOnAltTab;
+        // Older profiles stored only a fixed value. New library games opt into inheritance.
+        public bool InheritVibrance;
+        internal Look ResolveLook(double vibrance)
+        {
+            var resolved=Look.Copy();
+            if(InheritVibrance)resolved.Saturation=vibrance;
+            return resolved;
+        }
+        internal static bool WantsSession(GameProfile profile,bool global)
+        {
+            if(profile==null||profile.BoostMode=="Default")return global;
+            return profile.BoostMode=="Custom"&&(profile.FreeMemory||profile.FastPower);
+        }
+        public int RefreshHz; // Zero keeps the current refresh rate.
+        public bool UseStretch,UseMusicVolume,UseDiscordVolume;
+        public double Stretch=4.0/3;
+        public int MusicVolume=50,DiscordVolume=80;
+        public string BoostMode="Default"; // Default follows Boost, Off skips it, Custom uses only the options below.
+        public bool FastPower,FreeMemory;
         public bool UseCrosshair=false,CrosshairOn=true;public CrosshairSettings Crosshair;
     }
     public class Preferences
     {
         public Look Desktop=new Look();
         public List<GameProfile> Profiles=new List<GameProfile>();
+        public List<string> FavoriteGames=new List<string>(),HiddenGames=new List<string>(),GameCovers=new List<string>();
         public List<string> Favorites=new List<string>();
-        public bool AutoProfiles=false,Motion=true,Artwork=true,MinimizeToTray=false,RiskAccepted=false,HoldMouse5Zoom=false,BreakReminders=false;
+        public bool Motion=true,Artwork=true,MinimizeToTray=false,HoldMouse5Zoom=false,BreakReminders=false;
         // A small notice over the game ("Applied: Rust profile") when a game's profile switches on.
         public bool ProfileToast=true;
         public int SwitchKey=0,CrosshairKey=0,ZoomKey=0,MediaKey=0,PlayKey=0,NextKey=0,PreviousKey=0,DarkKey=0;
         // The shortcut that opens the quick panel over a game.
         public int PanelKey=0;
-        // Compact mode: tighter spacing and smaller headings for small screens.
-        public bool Compact=true;
-        // 1: compact mode became the default and was switched on once for everyone (it can still be turned off).
-        public int CompactDefaultVersion;
+        public bool PanelPositioned;
+        public int PanelX,PanelY;
         public string BackgroundFile="";
         public List<string> CustomBackgrounds=new List<string>();
         public List<string> BoostExclusions=new List<string>();
@@ -93,6 +112,7 @@ namespace Lucent
         // Drifting artwork colors behind the app while something plays.
         public bool AnimatedBackground=true;
         // Turns off what is only for show (moving backgrounds, GIF motion) to use less GPU, CPU and memory.
+        public bool ShowScrollbars=true;
         public bool PerformanceMode=false;
         // The bottom player bar is see-through glass that blurs the page behind it; off, it is a plain colored bar.
         public bool Glass=true;
@@ -113,8 +133,6 @@ namespace Lucent
         public int MinimizeBehaviorVersion;
         // Closing the window keeps Lucent running in the tray. On unless the user turns it off. MinimizeToTray above is no longer used.
         public bool CloseToTray=true,TrayHintShown=false,CheckUpdates=true;
-        // Colors and Night Vision drawn where screen capture (OBS, Discord, screenshots) can see them, at about a frame of delay. Off by default.
-        public bool ShowOnScreenShare=false;
         // The game being played on a PlayStation through PS Remote Play (the app cannot tell), and the last few picked.
         public string PlayStationGame="";
         public List<string> PlayStationRecent=new List<string>();
@@ -125,18 +143,14 @@ namespace Lucent
         // Discord Rich Presence is on by default. Settings saved before this was decided are turned on once (version 1); after that the switch in Settings is respected.
         public int DiscordSettingVersion;
         public bool AdaptiveTheme=true;
-        // The Vice Sunset (a tribute to the GTA VI launch): always on, with no setting, through November 2026. From December 1st it becomes a setting that is off
-        // unless switched on here. The date is checked at every launch.
-        public bool SunsetSwitchedOn;
-        public static readonly DateTime SunsetSettingFrom=new DateTime(2026,12,1);
-        public static bool SunsetIsSetting(DateTime today){return today>=SunsetSettingFrom;}
-        public bool SunsetOn(DateTime today){return !SunsetIsSetting(today)||SunsetSwitchedOn;}
         // Window stretch: how much wider a game's window is drawn (1 is none, 1.333 is a 4:3 look on a 16:9 screen), the programs stretched before, and
         // whether those are stretched again by themselves when they come to the front.
+        public bool PanelProfiles=true,PanelColor=true,PanelTools=true,PanelStretch=true,PanelMixer=true,PanelPlayer=true;
         public double StretchAmount=4/3.0;
         public List<string> StretchPrograms=new List<string>();
         public bool StretchAuto=false;
         // The game session: when a game starts, the fastest power plan, freed memory and the chosen apps closed; all back when it closes.
+        public Guid SessionPlan; // Empty selects the fastest available plan when SessionPower is enabled.
         public bool SessionOn=false,SessionPower=true,SessionCleanRam=true,SessionReopen=true;
         public List<string> SessionCloseApps=new List<string>();
         // Off: Lucent does not read what is playing at all: no player bar, mini player or player, and no colors from the music.
@@ -155,6 +169,8 @@ namespace Lucent
         // The one zoom bind (a key or a mouse button). HoldMouse5Zoom now means the zoom mode is Hold instead of Toggle.
         // Older versions kept a separate toggle key and hold key; the first load keeps whichever one was in use.
         public int ZoomBind=0;
+        public bool ZoomShortcutEnabled=true;
+        public bool ZoomGamesOnly=true;
         public bool ZoomBindMigrated=false;
         public string CrosshairColor="#FFFFFF";
         public bool CrosshairOutline=true;
@@ -219,10 +235,18 @@ namespace Lucent
             value.Profiles.RemoveAll(profile=>profile==null);
             foreach(var profile in value.Profiles)
             {
+                if(profile.RefreshHz<2||profile.RefreshHz>2000)profile.RefreshHz=0;
+                profile.Stretch=Clamp(profile.Stretch,1,1.8,4.0/3);
+                profile.MusicVolume=Math.Max(0,Math.Min(100,profile.MusicVolume));
+                profile.DiscordVolume=Math.Max(0,Math.Min(100,profile.DiscordVolume));
+                if(profile.BoostMode!="Custom"&&profile.BoostMode!="Off")profile.BoostMode="Default";
                 if(profile.Look==null)profile.Look=new Look();NormalizeLook(profile.Look);
                 if(profile.Crosshair!=null)profile.Crosshair.Clamp();else profile.UseCrosshair=false;
                 if(profile.ResolutionWidth<320||profile.ResolutionHeight<200||profile.ResolutionWidth>16384||profile.ResolutionHeight>16384){profile.UseResolution=false;profile.ResolutionWidth=profile.ResolutionHeight=0;}
             }
+            if(value.FavoriteGames==null)value.FavoriteGames=new List<string>();
+            if(value.HiddenGames==null)value.HiddenGames=new List<string>();
+            if(value.GameCovers==null)value.GameCovers=new List<string>();
             if(value.Favorites==null)value.Favorites=new List<string>();
             if(value.CustomBackgrounds==null)value.CustomBackgrounds=new List<string>();
             if(value.BoostExclusions==null)value.BoostExclusions=new List<string>();
@@ -253,7 +277,6 @@ namespace Lucent
             value.PlayStationGame=value.PlayStationGame.Trim();if(value.PlayStationGame.Length>80)value.PlayStationGame=value.PlayStationGame.Substring(0,80);
             if(value.PlayStationRecent==null)value.PlayStationRecent=new List<string>();
             value.PlayStationRecent=value.PlayStationRecent.Where(g=>!string.IsNullOrWhiteSpace(g)).Select(g=>g.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(8).ToList();
-            if(value.CompactDefaultVersion<1){value.Compact=true;value.CompactDefaultVersion=1;}
             if(value.DiscordSettingVersion<1){value.DiscordOn=true;value.DiscordSettingVersion=1;}
             if(value.Stats==null)value.Stats=new UsageStats();
             if(value.Playtime==null)value.Playtime=new List<PlayDay>();
@@ -283,12 +306,11 @@ namespace Lucent
             look.BlackLevel=Clamp(look.BlackLevel,0,100,0);
             look.Zoom=Clamp(look.Zoom,Look.MinimumZoom,Look.MaximumZoom,2);
             look.ZoomSharpness=Clamp(look.ZoomSharpness,0,100,30);
-            if(look.ZoomSharp!="Manual"&&look.ZoomSharp!="Off")look.ZoomSharp="Adaptive";
+            look.ZoomSharp="Adaptive";
             look.ZoomFollow=false;   // zoom around the pointer was removed; zoom is always about the middle of the screen
-            look.PopStrength=Clamp(look.PopStrength,0,100,60);look.RadarSensitivity=Clamp(look.RadarSensitivity,0,100,60);look.RadarOpacity=Clamp(look.RadarOpacity,10,100,100);
+            look.RadarSensitivity=Clamp(look.RadarSensitivity,0,100,60);look.RadarOpacity=Clamp(look.RadarOpacity,10,100,100);
             // There is no Fast mode for Night Vision any more: every look uses Smart shadows.
             look.DarkSmart=true;
-            if(Array.IndexOf(new[]{"Off","Red","Orange","Yellow","Green","Cyan","Blue","Magenta"},look.PopColor)<0)look.PopColor="Off";
             if(Array.IndexOf(new[]{"Small","Medium","Large"},look.RadarSize)<0)look.RadarSize="Medium";
             if(Array.IndexOf(new[]{"Center","Top","Bottom"},look.RadarPlace)<0)look.RadarPlace="Center";
             look.Vision=CanonicalVision(look.Vision);if(look.DarkColor==null)look.DarkColor="Green";if(look.DarkColor=="Clean")look.DarkColor="White";   // "Clean" and "White" were the same thing

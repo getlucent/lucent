@@ -27,7 +27,9 @@ namespace Lucent
             ScrollViewer slot;
             if(pageSlots.TryGetValue(key,out slot))return slot;
             var holder=new ContentControl {Content=pages[key],Focusable=false,FocusVisualStyle=null,Margin=new Thickness(0,PageTop,0,pageInset)};
-            slot=new ScrollViewer {Content=holder,Focusable=false,FocusVisualStyle=null,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Padding=new Thickness(0,0,10,0),Visibility=Visibility.Hidden,Opacity=0,IsHitTestVisible=false,RenderTransform=new TranslateTransform()};
+            slot=new LucentScroller {Content=holder,Focusable=false,FocusVisualStyle=null,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Margin=new Thickness(0,0,-10,0),Padding=new Thickness(0,0,20,0),Visibility=Visibility.Hidden,Opacity=0,IsHitTestVisible=false,RenderTransform=new TranslateTransform()};
+            slot.Template=(ControlTemplate)Resources["PageScroll"];
+            if(key=="Profiles")slot.ScrollChanged+=(s,e)=>UpdateGameBack();
             pageSlots[key]=slot;
             pageHolders[key]=holder;
             pageLayer.Children.Add(slot);
@@ -79,7 +81,7 @@ namespace Lucent
         internal void WarmResize()
         {
             WarmText();
-            if(!IsVisible||WindowState!=WindowState.Normal||leaving||double.IsNaN(Width))return;
+            if(!IsVisible||WindowState!=WindowState.Normal||movingWindow||double.IsNaN(Width))return;
             double width=Width;
             Width=width+2;UpdateLayout();
             Width=width;UpdateLayout();
@@ -101,6 +103,7 @@ namespace Lucent
         }
         static void HideSlot(ScrollViewer slot)
         {
+            if(slot.Visibility!=Visibility.Visible&&!slot.IsHitTestVisible&&slot.Opacity==0&&!slot.HasAnimatedProperties)return;
             slot.BeginAnimation(OpacityProperty,null);
             var hiddenMove=(TranslateTransform)slot.RenderTransform;
             hiddenMove.BeginAnimation(TranslateTransform.YProperty,null);hiddenMove.BeginAnimation(TranslateTransform.XProperty,null);hiddenMove.X=0;
@@ -108,114 +111,54 @@ namespace Lucent
             if(slot.Visibility!=Visibility.Collapsed)slot.Visibility=Visibility.Hidden;
             slot.IsHitTestVisible=false;
         }
-        // ---- Minimizing, going to the tray and coming back. A see-through window like this one gets no animation from Windows, so it is made here, in the window
-        // itself (no picture, no second window, nothing to wait for): it shrinks toward its top left corner and fades, and then really minimizes or hides; when it
-        // comes back it grows out of the corner and fades in.
-        WindowState lastWindowState=WindowState.Normal;
-        bool leaving;
-        // Only coming back from the tray (BringToFront) is animated. From the taskbar the window simply returns: that is Windows'' own restore, and animating it lagged.
-        bool animateRestore;
-        // A safety net: if the window was made invisible for its return and the return never ran, it is made visible again.
-        void EnsureVisibleSoon()
+        // Keep taskbar minimize/restore native. Tray transitions use WindowGhost.
+        void MinimizeWithMotion()
         {
-            var timer=new System.Windows.Threading.DispatcherTimer {Interval=TimeSpan.FromMilliseconds(1500)};
-            timer.Tick+=(s,e)=>{timer.Stop();animateRestore=false;if(IsVisible&&Opacity<.01&&WindowState!=WindowState.Minimized){BeginAnimation(OpacityProperty,null);Opacity=1;}};
-            timer.Start();
+            if(trayReturning||trayLeaving)
+            {
+                trayMotion++;trayReturning=trayLeaving=false;ghost.Stop();
+                WindowGhost.Cloak(this,false);
+            }
+            WindowState=WindowState.Minimized;
         }
         void InstallWindowMotion()
         {
-            lastWindowState=WindowState;
-            StateChanged+=(s,e)=>
-            {
-                var was=lastWindowState;lastWindowState=WindowState;
-                if(TestMode||closing)return;
-                if(was==WindowState.Minimized&&WindowState!=WindowState.Minimized&&animateRestore){animateRestore=false;GrowBack();}
-            };
+            if(TestMode)return;
+            SourceInitialized+=(s,e)=>PlayerBar.FollowDisplay(this);
+            LocationChanged+=(s,e)=>PlayerBar.FollowDisplay(this);
             IsVisibleChanged+=(s,e)=>
             {
-                if(TestMode||closing)return;
-                // Once, a moment after the window first shows (the app is idle by then): the stall at the start of the first drag of an edge is spent beforehand.
-                if(IsVisible&&!warmed)
+                if(closing||!IsVisible||warmed)return;
+                warmed=true;
+                var warm=new DispatcherTimer(DispatcherPriority.ApplicationIdle){Interval=TimeSpan.FromMilliseconds(650)};
+                int step=0;
+                warm.Tick+=(a,b)=>
                 {
-                    warmed=true;
-                    var warm=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(2500)};
-                    warm.Tick+=(a,b)=>{warm.Stop();if(closing||!IsVisible||leaving)return;WarmText();WarmResize();WarmBigPlayer();ghost.Prepare();};
-                    warm.Start();
-                }
-                if(IsVisible&&animateRestore&&WindowState!=WindowState.Minimized){animateRestore=false;GrowBack();}
+                    if(closing||!IsVisible){warm.Stop();if(!closing)warmed=false;return;}
+                    if(movingWindow||trayLeaving||trayReturning||settingsOpen||bigPlayerOpen||WindowState==WindowState.Minimized){warm.Interval=TimeSpan.FromSeconds(3);return;}
+                    // Never resize a visible HWND to prewarm it. Split font/player work across idle turns.
+                    if(step==0)WarmBigPlayer();
+                    else if(step==1)WarmText();
+                    else{warm.Stop();ghost.Prepare();}
+                    step++;warm.Interval=TimeSpan.FromMilliseconds(500);
+                };
+                warm.Start();
             };
-        }        // Runs the leaving motion, then what follows (really minimizing, or hiding to the tray). Minimizing shrinks the window toward its top left corner; going to
-        // the tray (toRight) is the exact reverse of coming back from it: the window slides to the right, shrinks a little and fades.
-        // Going to the tray and coming back from it use the same distance, size, time and easing, one the mirror of the other.
-        const double MotionTime=200;
-        const bool NativeMotion=true;
-        // While the window shrinks or grows it is drawn once into a picture on the graphics card and only that picture moves, and the drifting colors stand still,
-        // so no text or card is drawn again at every step.
-        void BeginMotionCache()
-        {
-            flowBackdrop.Hold(true);
-            windowSurface.CacheMode=new BitmapCache(VisualTreeHelper.GetDpi(this).DpiScaleX){SnapsToDevicePixels=false};
         }
-        void EndMotionCache()
-        {
-            windowSurface.CacheMode=null;
-            flowBackdrop.Hold(WindowState==WindowState.Minimized);
-        }
-        void AnimateAway(Action then)
-        {
-            // Windows animates minimizing and hiding an ordinary window itself, smoothly and outside the app, so there is nothing to do here but go.
-            if(NativeMotion||TestMode||preferences.PerformanceMode||closing||leaving||!IsVisible||WindowState==WindowState.Minimized){then();return;}
-            leaving=true;
-            BeginMotionCache();
-            var scale=new ScaleTransform(1,1);
-            windowSurface.RenderTransformOrigin=new Point(0,0);
-            windowSurface.RenderTransform=scale;
-            var span=TimeSpan.FromMilliseconds(MotionTime);
-            IEasingFunction ease=new CubicEase {EasingMode=EasingMode.EaseIn};
-            var shrink=new DoubleAnimation(1,.92,span){EasingFunction=ease};
-            shrink.Completed+=(s,e)=>
-            {
-                then();
-                // Put everything back while it is gone, so that coming back starts from the normal window.
-                scale.BeginAnimation(ScaleTransform.ScaleXProperty,null);scale.BeginAnimation(ScaleTransform.ScaleYProperty,null);
-                windowSurface.RenderTransform=Transform.Identity;windowSurface.RenderTransformOrigin=new Point(0,0);BeginAnimation(OpacityProperty,null);Opacity=1;leaving=false;
-                EndMotionCache();
-            };
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty,shrink);scale.BeginAnimation(ScaleTransform.ScaleYProperty,shrink.Clone());
-            BeginAnimation(OpacityProperty,new DoubleAnimation(1,0,span){EasingFunction=ease});
-        }        void MinimizeWithMotion(){AnimateAway(()=>WindowState=WindowState.Minimized);}
-        // Coming back from the tray: the window grows from its top right corner to its place while it fades in. (Going away, minimizing or to the tray, is the same motion
-        // with the same size, time and easing, but toward the top left corner.)
-        void GrowBack()
-        {
-            var scale=new ScaleTransform(.92,.92);
-            windowSurface.RenderTransformOrigin=new Point(1,0);
-            windowSurface.RenderTransform=scale;
-            Opacity=0;
-            BeginMotionCache();
-            // The window has just been shown again and its first frame takes longer than the others. The motion starts once that frame is drawn, so it plays
-            // from its beginning instead of skipping ahead to catch up.
-            int frames=0;EventHandler begin=null;
-            begin=(s,e)=>
-            {
-                if(++frames<2)return;
-                CompositionTarget.Rendering-=begin;
-                var span=TimeSpan.FromMilliseconds(MotionTime);
-                var grow=new DoubleAnimation(.92,1,span){EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut}};
-                grow.Completed+=(c,d)=>{windowSurface.RenderTransform=Transform.Identity;windowSurface.RenderTransformOrigin=new Point(0,0);BeginAnimation(OpacityProperty,null);Opacity=1;EndMotionCache();};
-                scale.BeginAnimation(ScaleTransform.ScaleXProperty,grow);scale.BeginAnimation(ScaleTransform.ScaleYProperty,grow.Clone());
-                BeginAnimation(OpacityProperty,new DoubleAnimation(0,1,span){EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut}});
-            };
-            CompositionTarget.Rendering+=begin;
-        }        void ChangePage(string key,bool animate)
+        void ChangePage(string key,bool animate)
         {
             int motion=++pageMotion;
-            // A page that has not been laid out yet (never opened, or left out while the window was resized) is laid out and drawn once before it moves.
             bool fresh=!pageSlots.ContainsKey(key)||pageSlots[key].Visibility==Visibility.Collapsed;
             var next=PageSlot(key);
             var old=ReferenceEquals(contentScroll,next)?null:contentScroll;
+            // On a third click mid-transition the previous destination can still
+            // be almost transparent. Keep the more visible layer for the handoff.
+            foreach(var slot in pageSlots.Values)
+                if(slot!=next&&slot.Visibility==Visibility.Visible&&slot.Opacity>.001&&(old==null||slot.Opacity>old.Opacity))old=slot;
             contentScroll=next;
+            UpdateGameBack();
             content=pageHolders[key];
+            content.Margin=new Thickness(0,PageTop,0,pageInset);
             foreach(var slot in pageSlots.Values)if(!ReferenceEquals(slot,next)&&!ReferenceEquals(slot,old))HideSlot(slot);
             var rise=(TranslateTransform)next.RenderTransform;
             // Like tabs on Apple's systems, the page slides in from the side of the tab you moved to (from the right going right, from the left going left),
@@ -223,7 +166,7 @@ namespace Lucent
             string oldKey=null;foreach(var pair in pageSlots)if(ReferenceEquals(pair.Value,old))oldKey=pair.Key;
             int direction=Math.Sign(PageOrder(key)-PageOrder(oldKey));if(direction==0)direction=1;
             // A tab left a moment ago may still be fading out; fading it back in continues from where it is.
-            double start=fresh?0:Math.Max(0,Math.Min(1,next.Opacity)),lift=fresh||start<.02?36*direction:rise.X;
+            double start=fresh?0:Math.Max(0,Math.Min(1,next.Opacity)),lift=fresh||start<.02?22*direction:rise.X;
             next.BeginAnimation(OpacityProperty,null);
             rise.BeginAnimation(TranslateTransform.YProperty,null);rise.BeginAnimation(TranslateTransform.XProperty,null);rise.Y=0;
             next.Visibility=Visibility.Visible;
@@ -236,37 +179,27 @@ namespace Lucent
                 if(old!=null)HideSlot(old);
                 return;
             }
+            start=Math.Max(start,1-old.Opacity);
             next.Opacity=start;
             rise.X=lift;
-            Action go=()=>
-            {
-                if(motion!=pageMotion)return;
-                // At the screen's own rate, on a soft spring: the new page fades in as it glides the last few pixels into place, the old one drifts away.
-                var fadeIn=new DoubleAnimationUsingKeyFrames();
-                fadeIn.KeyFrames.Add(new SplineDoubleKeyFrame(1,KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(260)),new KeySpline(.25,.1,.25,1)));
-                fadeIn.Completed+=(s,e)=>{if(motion==pageMotion)SettlePage();};
-                next.BeginAnimation(OpacityProperty,PlayerBar.Smooth(fadeIn));
-                rise.BeginAnimation(TranslateTransform.XProperty,PlayerBar.Smooth(new DoubleAnimation(rise.X,0,TimeSpan.FromMilliseconds(420)){EasingFunction=new PlayerBar.SpringEase(1,.95)}));
-                ((TranslateTransform)old.RenderTransform).BeginAnimation(TranslateTransform.XProperty,PlayerBar.Smooth(new DoubleAnimation(0,-16*direction,TimeSpan.FromMilliseconds(200)){EasingFunction=new SineEase{EasingMode=EasingMode.EaseIn}}));
-                var fadeOut=PlayerBar.Smooth(new DoubleAnimation(old.Opacity,0,TimeSpan.FromMilliseconds(170)){EasingFunction=new SineEase{EasingMode=EasingMode.EaseInOut}});
-                var leaving=old;
-                fadeOut.Completed+=(s,e)=>{if(!ReferenceEquals(contentScroll,leaving))HideSlot(leaving);};
-                old.BeginAnimation(OpacityProperty,fadeOut);
-            };
-            if(!fresh){go();return;}
-            // A page opened for the first time is laid out and drawn once before it moves.
-            int frames=0;
-            EventHandler begin=null;
-            begin=(s,e)=>{if(++frames<2)return;CompositionTarget.Rendering-=begin;go();};
-            CompositionTarget.Rendering+=begin;
-            var guard=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(400)};
-            guard.Tick+=(s,e)=>{guard.Stop();CompositionTarget.Rendering-=begin;go();};
-            guard.Start();
+            // Start both sides on the same render pass. The previous version waited
+            // two frames for an unvisited tab and kept a separate fallback timer.
+            var duration=TimeSpan.FromMilliseconds(155);
+            var ease=new QuadraticEase {EasingMode=EasingMode.EaseOut};
+            var glide=PlayerBar.Smooth(new DoubleAnimation(rise.X,0,TimeSpan.FromMilliseconds(215)){EasingFunction=new CubicEase {EasingMode=EasingMode.EaseOut}});
+            glide.Completed+=(s,e)=>{if(motion==pageMotion)SettlePage();};
+            next.BeginAnimation(OpacityProperty,PlayerBar.Smooth(new DoubleAnimation(start,1,duration){EasingFunction=ease}));
+            rise.BeginAnimation(TranslateTransform.XProperty,glide);
+            var oldMove=(TranslateTransform)old.RenderTransform;
+            oldMove.BeginAnimation(TranslateTransform.XProperty,PlayerBar.Smooth(new DoubleAnimation(oldMove.X,-10*direction,duration){EasingFunction=ease}));
+            var fadeOut=PlayerBar.Smooth(new DoubleAnimation(1-start,0,duration){EasingFunction=ease});
+            fadeOut.Completed+=(s,e)=>{if(motion==pageMotion&&contentScroll!=old)HideSlot(old);};
+            old.BeginAnimation(OpacityProperty,fadeOut);
         }
         // Where a page sits along the tabs (left to right), for the direction a page slides in from.
         static int PageOrder(string key)
         {
-            int index=Array.IndexOf(new[]{"Home","Video","Resolution","Crosshair","Profiles","Visual tools","Game Boost","Settings"},key);
+            int index=Array.IndexOf(new[]{"Home","Profiles","Video","Resolution","Crosshair","Visual tools","Game Boost","Settings"},key);
             return index<0?0:index;
         }
         // Ends any page motion at once, with the current page fully shown and the others hidden.
@@ -288,34 +221,52 @@ namespace Lucent
                 else HideSlot(slot);
             }
         }
-        // Each page not on screen is attached, laid out and drawn once while the app is idle and invisible,
-        // so the first visit to it is as smooth as every later one.
+        // Prepare each page once without interrupting an active transition.
         void AttachPages()
         {
-            var waiting=new Queue<string>(pages.Keys.Where(name=>name!="Settings"&&!pageSlots.ContainsKey(name)));
-            Action step=null;
-            step=()=>
-            {
-                if(waiting.Count==0)return;
-                var slot=PageSlot(waiting.Dequeue());
-                if(slot.Visibility==Visibility.Hidden&&!ReferenceEquals(slot,contentScroll))
+            // Realize the overview templates once before the first gear click.
+            // Keep the layer transparent and out of keyboard/pointer navigation.
+            Dispatcher.BeginInvoke(DispatcherPriority.Background,new Action(()=>{
+                if(closing||settingsOpen||!IsVisible||movingWindow||settingsLayer.Visibility==Visibility.Visible)return;
+                settingsLayer.Opacity=0;
+                settingsLayer.IsHitTestVisible=false;
+                try
                 {
-                    slot.Visibility=Visibility.Visible;
-                    slot.UpdateLayout();
-                    int frames=0;
-                    EventHandler hide=null;
-                    hide=(s,e)=>
-                    {
-                        if(++frames<2)return;
-                        CompositionTarget.Rendering-=hide;
-                        // Only put it away if nothing has started showing it in the meantime.
-                        if(!ReferenceEquals(slot,contentScroll)&&slot.Opacity==0&&!slot.HasAnimatedProperties)slot.Visibility=Visibility.Hidden;
-                    };
-                    CompositionTarget.Rendering+=hide;
+                    settingsLayer.Visibility=Visibility.Visible;
+                    settingsLayer.UpdateLayout();
                 }
-                Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,step);
+                finally
+                {
+                    if(!settingsOpen)settingsLayer.Visibility=Visibility.Hidden;
+                    settingsLayer.IsHitTestVisible=true;
+                    settingsLayer.Opacity=1;
+                }
+            }));
+            var waiting=new Queue<string>(pages.Keys.Where(name=>name!="Settings"&&!pageSlots.ContainsKey(name)));
+            // Space first layouts apart and yield to input. ApplicationIdle can
+            // starve on a busy desktop, leaving whole pages cold until a click.
+            var prepare=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(55)};
+            prepare.Tick+=(sender,args)=>{
+                if(closing||waiting.Count==0){prepare.Stop();return;}
+                if(movingWindow||settingsOpen||bigPlayerOpen||!IsVisible||WindowState==WindowState.Minimized||
+                    (contentScroll!=null&&contentScroll.HasAnimatedProperties))
+                {
+                    prepare.Interval=TimeSpan.FromMilliseconds(350);
+                    return;
+                }
+                prepare.Interval=TimeSpan.FromMilliseconds(55);
+                var slot=PageSlot(waiting.Dequeue());
+                if(waiting.Count==0)prepare.Stop();
+                if(slot.Visibility!=Visibility.Hidden||ReferenceEquals(slot,contentScroll))return;
+                // Zero opacity is culled before WPF prepares drawing resources.
+                // Keep one frame below a single 8-bit color step, without input.
+                slot.IsHitTestVisible=false;slot.Opacity=.001;
+                slot.Visibility=Visibility.Visible;
+                Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(()=>{
+                    if(slot!=contentScroll&&!slot.HasAnimatedProperties&&slot.Opacity==.001)HideSlot(slot);
+                }));
             };
-            Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle,step);
+            prepare.Start();
         }
     }
 }

@@ -25,87 +25,35 @@ namespace Lucent
         bool readingPalette;
         string paletteTrack;
         byte[] paletteArtwork;
-        // The song's cover and its color. While the Vice Sunset theme is on, everything that takes its colors from the song gets the theme's instead.
         BitmapSource paletteBitmap;
         Color mediaAccent=Color.FromRgb(46,46,48);
-        // The cover and color the interface actually uses.
-        BitmapSource ColorBitmap {get{return Sunset?FlowingBackdrop.SunsetCover():paletteBitmap;}}
-        Color ColorAccent {get{return Sunset?SunsetAccent:mediaAccent;}}
-        static Color? sunsetAccent;
-        static Color SunsetAccent {get{if(sunsetAccent==null)sunsetAccent=Design.Palette(Design.TowardDominant(FlowingBackdrop.SunsetCover()));return sunsetAccent.Value;}}
-        // The theme shows unless performance mode is on or a custom background takes the colors (and never in the tests' window, which checks the song's colors).
-        // The Vice Sunset: always on through November 2026; from December 1st a setting, off unless switched on. The date is read once at each launch.
-        static readonly DateTime launchDate=DateTime.Now;
-        internal bool SunsetIsSetting {get{return Preferences.SunsetIsSetting(launchDate);}}
-        internal bool SunsetWanted {get{return preferences!=null&&preferences.SunsetOn(launchDate);}}
-        internal void SetSunsetWanted(bool on){preferences.SunsetSwitchedOn=on;ApplySunsetTheme();SaveSoon();}
-        // The Vice background shows only while no media is detected at all: any media (playing or paused) brings the usual colors (the logo and the app icon stay
-        // Vice either way).
-        bool Sunset {get{return SunsetWanted&&ambientTrack==null&&paletteBitmap==null&&!preferences.PerformanceMode&&!(customBackgroundLoaded&&preferences.Artwork)&&!TestMode;}}
-        void ApplySunsetTheme(){flowCover=null;UpdateAmbientColor();ApplySunsetLogo();}
-        // The logo in the tab bar, the window and taskbar icon and the tray icon wear the sunset tile while the theme is chosen.
-        Border navLogo;
-        bool? logoSunset;
-        System.Drawing.Icon sunsetTrayIcon,plainTrayIcon;
-        internal void ApplySunsetLogo()
-        {
-            bool on=SunsetWanted&&!TestMode;
-            if(logoSunset==on)return;
-            logoSunset=on;
-            try
-            {
-                if(navLogo!=null)navLogo.Child=on?(UIElement)Art.SunsetLogo(22):Art.Logo(22);
-                string file=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Lucent.ico");
-                Icon=on?(ImageSource)BitmapDecoder.Create(new MemoryStream(ResolutionSwitcher.Brand.SunsetIco()),BitmapCreateOptions.None,BitmapCacheOption.OnLoad).Frames[0]:BitmapFrame.Create(new Uri(file));
-                if(tray!=null)
-                {
-                    if(on&&sunsetTrayIcon==null)sunsetTrayIcon=ResolutionSwitcher.Brand.SunsetIcon(System.Windows.Forms.SystemInformation.SmallIconSize.Width);
-                    if(!on&&plainTrayIcon==null)plainTrayIcon=new System.Drawing.Icon(file);
-                    tray.Icon=on?sunsetTrayIcon:plainTrayIcon;
-                }
-            }
-            catch(Exception){}
-        }
         Button settingsRailButton;
         Grid settingsLayer;
         Border settingsCard;
         Border settingsShade;
-        Button settingsOverlayGear,playerDockButton,bigPlayerButton;
+        Button playerDockButton,bigPlayerButton;
+        TextBox settingsSearch;
         Border settingsPill;
         ScrollViewer contentScroll,settingsScroll;
         // A blurred copy of the page at exactly its own size, over black so the blur's soft edges never show the sharp page.
-        readonly System.Windows.Shapes.Rectangle settingsBackdrop=new System.Windows.Shapes.Rectangle{IsHitTestVisible=false,Margin=new Thickness(-24),Effect=new BlurEffect{Radius=12,RenderingBias=RenderingBias.Performance},CacheMode=new BitmapCache()};
-        readonly Grid settingsBackdropLayer=new Grid{IsHitTestVisible=false,Visibility=Visibility.Collapsed,Opacity=0,Background=Brushes.Black,ClipToBounds=true};
-        // One value fades every settings surface together; nothing moves or resizes, and
-        // an interrupted transition simply reverses from where it is.
-        public static readonly DependencyProperty SettingsMotionProperty=DependencyProperty.Register("SettingsMotion",typeof(double),typeof(Shell),new PropertyMetadata(0d,(d,e)=>((Shell)d).ApplySettingsMotion((double)e.NewValue)));
+        readonly System.Windows.Shapes.Rectangle settingsBackdrop=new System.Windows.Shapes.Rectangle{IsHitTestVisible=false,Margin=new Thickness(-24),Effect=new BlurEffect{Radius=9,RenderingBias=RenderingBias.Performance}};
+        VisualBrush settingsBackdropBrush;
+        // Cache the blurred result below the animated opacity. The soft image needs fewer pixels than the foreground.
+        readonly Grid settingsBackdropLayer=new Grid{IsHitTestVisible=false,Visibility=Visibility.Collapsed,Opacity=0,Background=Brushes.Black,ClipToBounds=true,CacheMode=new BitmapCache(.5)};
         internal static double SpringOut(double t)
         {
             double u=t-1;
             return 1+2.9*u*u*u+1.9*u*u;
         }
-        void ApplySettingsMotion(double p)
-        {
-            if(settingsCard==null)return;
-            settingsCard.Opacity=p;settingsShade.Opacity=p;settingsBackdropLayer.Opacity=p;
-            // The window itself eases in and out: a little smaller and lower at first, settling into place. The gear is a separate element and never moves.
-            if(settingsCard.RenderTransform is TransformGroup)
-            {
-                var group=(TransformGroup)settingsCard.RenderTransform;
-                var scale=(ScaleTransform)group.Children[0];var lift=(TranslateTransform)group.Children[1];
-                // The window grows out of the settings gear and shrinks back into it (its origin is aimed at the gear before each motion).
-                // A small, calm growth (from 92%) with no overshoot: growing from almost nothing with a spring past full size looked violent.
-                scale.ScaleX=scale.ScaleY=.92+.08*p;
-                lift.Y=0;
-            }
-        }
         readonly Dictionary<string,SectionPanel> settingsSections=new Dictionary<string,SectionPanel>();
         readonly Dictionary<string,Button> settingsCategoryButtons=new Dictionary<string,Button>();
         ContentControl settingsContent;
-        TextBlock settingsHeading,settingsDescription;FrameworkElement settingsTitleGear;
+        TextBlock settingsHeading,settingsDescription;
         string settingsCategory="Appearance";
         bool settingsOpen;
         int settingsTransition;
+        EventHandler settingsMotionRendering;
+        DispatcherTimer settingsMotionFallback;
         public bool SettingsOpen {get{return settingsOpen;}}
         // The names people see. The keys stay stable, since saved state, shortcuts and the tray refer to them.
         internal static string TabTitle(string key)
@@ -114,7 +62,7 @@ namespace Lucent
             {
                 case "Video":return "Color";
                 case "Resolution":return "Display";
-                case "Profiles":return "Profiles";
+                case "Profiles":return "Games";
                 case "Game Boost":return "Boost";
                 case "Visual tools":return "Vision";
                 default:return key;
@@ -124,13 +72,11 @@ namespace Lucent
         {
             // The pages are a slim strip of tabs along the top: the logo, one tab per page, and the settings gear at the end.
             var items=new StackPanel {Orientation=Orientation.Horizontal};
-            var logo=navLogo=new Border {Width=34,Height=28,Margin=new Thickness(2,0,4,0),Background=Brushes.Transparent,Cursor=Cursors.Hand,Child=Art.Logo(22),ToolTip="Lucent"};
+            var logo=new Border {Width=34,Height=28,Margin=new Thickness(2,0,4,0),Background=Brushes.Transparent,Cursor=Cursors.Hand,Child=Art.Logo(22),HorizontalAlignment=HorizontalAlignment.Left};
             logo.MouseLeftButtonUp+=(s,e)=>ShowPage("Home");
-            items.Children.Add(logo);
-            foreach(string name in new[]{"Home","Video","Resolution","Crosshair","Profiles","Visual tools","Game Boost"})items.Children.Add(ModernNavButton(name));
-            items.Children.Add(new Border {Width=1,Height=16,Background=new SolidColorBrush(Color.FromArgb(60,255,255,255)),Margin=new Thickness(5,0,5,0),IsHitTestVisible=false});
+            navContent.Children.Add(logo);
+            foreach(string name in new[]{"Home","Profiles","Video","Resolution","Crosshair","Visual tools","Game Boost"})items.Children.Add(ModernNavButton(name));
             settingsRailButton=ModernNavButton("Settings");
-            items.Children.Add(settingsRailButton);
             // The lit tab is one pill behind the tabs that slides to the tab you pick (like Apple's segmented controls), instead of each tab lighting up on its own.
             tabItems=items;
             // The pill is a drop of lighter glass: a soft fill, lit from above, with its own bright rim.
@@ -139,12 +85,13 @@ namespace Lucent
             var pillGroup=new TransformGroup();pillGroup.Children.Add(tabPillStretch);pillGroup.Children.Add(tabPillMove);
             tabPill=new Border {CornerRadius=new CornerRadius(9),Background=drop,BorderBrush=dropRim,BorderThickness=new Thickness(1),
                 HorizontalAlignment=HorizontalAlignment.Left,IsHitTestVisible=false,Width=0,Opacity=0,RenderTransform=pillGroup,RenderTransformOrigin=new Point(.5,.5)};
-            var layers=new Grid();layers.Children.Add(tabPill);layers.Children.Add(items);
+            var layers=navLayers;layers.Children.Add(tabPill);layers.Children.Add(items);
             items.SizeChanged+=(s,e)=>MoveTabPill(false);
-            tabGlass=new LiquidGlass(12) {Content=new Border {Padding=new Thickness(3,3,4,3),Child=layers}};
-            tabStrip=new Border {Height=34,VerticalAlignment=VerticalAlignment.Top,HorizontalAlignment=HorizontalAlignment.Left,Child=tabGlass};
+            navContent.Children.Add(layers);
+            tabGlass=new LiquidGlass(12,topBar:true) {Content=new Border {Padding=new Thickness(3,2,4,2),Child=navContent}};
+            tabStrip=new RevealBorder {Height=32,VerticalAlignment=VerticalAlignment.Top,HorizontalAlignment=HorizontalAlignment.Left,Child=tabGlass};
         }
-        Border tabStrip,tabPill;StackPanel tabItems;LiquidGlass tabGlass,buttonsGlass,dockGlass,barGlass;readonly TranslateTransform tabPillMove=new TranslateTransform();readonly ScaleTransform tabPillStretch=new ScaleTransform(1,1);
+        RevealBorder tabStrip;Border tabPill;StackPanel tabItems;LiquidGlass tabGlass,settingsGlass,buttonsGlass,dockGlass,barGlass;readonly TranslateTransform tabPillMove=new TranslateTransform();readonly ScaleTransform tabPillStretch=new ScaleTransform(1,1);
         // Slides the pill under the tab of the page in view (or puts it there at once).
         void MoveTabPill(bool animate)
         {
@@ -181,12 +128,13 @@ namespace Lucent
         Button ModernNavButton(string title)
         {
             bool gear=title=="Settings";
-            var icon=Design.RailIcon(title,gear?18:16);
+            var icon=Design.RailIcon(title,18);
             UIElement content=icon;
             if(!gear)
             {
-                icon.Margin=new Thickness(0,0,7,0);
-                var label=new TextBlock {Text=TabTitle(title),FontSize=12.5,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center};
+                icon.Margin=new Thickness(0,0,title=="Resolution"?7:4,0);
+                if(title=="Profiles")icon.RenderTransform=new TranslateTransform(0,-1);
+                var label=new TextBlock {Text=TabTitle(title),FontSize=13,FontWeight=FontWeights.SemiBold,VerticalAlignment=VerticalAlignment.Center};
                 tabLabels.Add(label);
                 var row=new StackPanel {Orientation=Orientation.Horizontal};
                 row.Children.Add(icon);row.Children.Add(label);
@@ -194,9 +142,20 @@ namespace Lucent
             }
             content.Opacity=.62;
             var button=new Button {Content=content,Tag=title,Style=(Style)Resources["TabAction"],Margin=new Thickness(1,0,1,0),ToolTip=null};
-            if(gear){button.Padding=new Thickness(8,0,8,0);button.ToolTip=RailTooltip(TabTitle(title),button,false,null,0,false);}
+            if(!gear)button.Padding=new Thickness(8,0,9,0);
+            if(gear){Design.SetStill(button,true);button.Padding=new Thickness(8,0,8,0);button.ToolTip=RailTooltip(TabTitle(title),button,false,null,0,false);}
             System.Windows.Automation.AutomationProperties.SetName(button,TabTitle(title));
-            // No hover light on the tabs: only the sliding pill shows which page is open.
+            var hover=new SolidColorBrush(Color.FromArgb(0,255,255,255));
+            button.Background=hover;
+            Action<bool> highlight=over=>{
+                bool active=!gear&&title==page;
+                Design.Animate(content,OpacityProperty,content.Opacity,over||active?1:.62,over?90:150);
+                hover.BeginAnimation(SolidColorBrush.ColorProperty,PlayerBar.Smooth(new ColorAnimation(
+                    Color.FromArgb((byte)(over?(active?14:26):0),255,255,255),
+                    TimeSpan.FromMilliseconds(Design.Instant?0:over?100:160))));
+            };
+            button.MouseEnter+=(s,e)=>highlight(true);
+            button.MouseLeave+=(s,e)=>highlight(false);
             button.Click+=(s,e)=>{if(title=="Music")MediaPopup();else ShowPage(title);};
             navigationButtons.Add(button);return button;
         }
@@ -205,13 +164,17 @@ namespace Lucent
         {
             if(tabStrip==null||tabLabels.Count==0)return;
             foreach(var label in tabLabels)label.Visibility=Visibility.Visible;
-            foreach(var label in tabLabels)((StackPanel)label.Parent).Children[0].SetValue(MarginProperty,new Thickness(0,0,7,0));
+            foreach(var label in tabLabels)
+            {
+                var icon=(FrameworkElement)((StackPanel)label.Parent).Children[0];
+                icon.Margin=new Thickness(0,0,label.Text=="Display"?7:4,0);
+            }
             tabStrip.Measure(new Size(double.PositiveInfinity,double.PositiveInfinity));
             bool compact=tabStrip.DesiredSize.Width>available;
             foreach(var label in tabLabels)
             {
                 label.Visibility=compact?Visibility.Collapsed:Visibility.Visible;
-                ((StackPanel)label.Parent).Children[0].SetValue(MarginProperty,new Thickness(compact?0:0,0,compact?0:7,0));
+                if(compact)((StackPanel)label.Parent).Children[0].SetValue(MarginProperty,new Thickness(0));
             }
         }
         ToolTip RailTooltip(string title,Button target,bool mirrored=false,Brush surface=null,double clearance=0,bool above=false)
@@ -234,61 +197,187 @@ namespace Lucent
         }
         void UpdateRailSelection()
         {
+            if(!Equals(currentTabIcon.Tag,page))
+            {
+                currentTabIcon.Tag=page;
+                var icon=Design.RailIcon(page,18);
+                if(page=="Profiles")icon.RenderTransform=new TranslateTransform(0,-1);
+                currentTabIcon.Content=icon;
+                System.Windows.Automation.AutomationProperties.SetName(currentTabIcon,TabTitle(page)+", show navigation");
+            }
             foreach(var button in navigationButtons)
             {
                 bool active=(string)button.Tag==page||((string)button.Tag=="Settings"&&settingsOpen);
-                button.Background=Brushes.Transparent;
-                var icon=button.Content as UIElement;if(icon!=null){icon.BeginAnimation(OpacityProperty,null);icon.Opacity=active?((string)button.Tag=="Settings"?.72:1):.62;}
+                var icon=button.Content as UIElement;if(icon!=null){icon.BeginAnimation(OpacityProperty,null);icon.Opacity=button.IsMouseOver||active&&(string)button.Tag!="Settings"?1:.62;}
             }
             MoveTabPill(IsLoaded);
-            RefreshTabGlow();
         }
-        // The icon of the page in view glows softly in the color of the song playing (lightened, so it shows on the dark strip); with no music, a faint
-        // white. Performance mode leaves it out.
-        System.Windows.Media.Effects.DropShadowEffect tabGlow;
-        UIElement glowingIcon;
-        internal void RefreshTabGlow()
+        Button currentTabIcon;
+        Grid navArea;
+        Border topTrigger;
+        bool navOpen,keyboardNav;
+        readonly DispatcherTimer navDelay=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(540)};
+        readonly Grid navContent=new Grid();
+        readonly Grid navLayers=new Grid {Margin=new Thickness(40,0,0,0),Opacity=0,IsEnabled=false};
+        const double RestWidth=84;
+        readonly RectangleGeometry navClip=new RectangleGeometry(new Rect(0,0,RestWidth,32),12,12);
+
+        bool InTabZone(double x)
         {
-            UIElement target=null;
-            if(!preferences.PerformanceMode)
-                foreach(var button in navigationButtons)
-                    if((string)button.Tag==page&&(string)button.Tag!="Settings"&&!settingsOpen)
-                    {
-                        var row=button.Content as StackPanel;
-                        target=row!=null&&row.Children.Count>0?row.Children[0]:button.Content as UIElement;
-                    }
-            var track=ambientTrack;
-            bool song=track!=null&&preferences.MediaControls&&!string.IsNullOrEmpty(track.Title)&&(mediaAccent.R+mediaAccent.G+mediaAccent.B)>60;
-            Color color=song?Color.FromRgb((byte)(mediaAccent.R+(255-mediaAccent.R)*.35),(byte)(mediaAccent.G+(255-mediaAccent.G)*.35),(byte)(mediaAccent.B+(255-mediaAccent.B)*.35)):Colors.White;
-            double strength=song?.95:.45;
-            if(tabGlow==null)tabGlow=new System.Windows.Media.Effects.DropShadowEffect {ShadowDepth=0,BlurRadius=12,Opacity=0,RenderingBias=System.Windows.Media.Effects.RenderingBias.Performance};
-            if(!ReferenceEquals(target,glowingIcon))
+            // Allow some room past Boost, keeping a gap before the Settings island.
+            return x<=navArea.ActualWidth+150 && x<settingsGlass.TranslatePoint(new Point(),navArea).X-16;
+        }
+
+        void TrackTabPointer(object sender,MouseEventArgs e)
+        {
+            if(!InTabZone(e.GetPosition(navArea).X))
             {
-                if(glowingIcon!=null)glowingIcon.Effect=null;
-                glowingIcon=target;
-                if(target!=null){target.Effect=tabGlow;tabGlow.Opacity=0;}
+                if(navOpen&&!keyboardNav&&!navDelay.IsEnabled)navDelay.Start();
+                return;
             }
-            if(target==null)return;
-            tabGlow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.ColorProperty,new ColorAnimation(color,TimeSpan.FromMilliseconds(Design.Instant?0:500)));
-            tabGlow.BeginAnimation(System.Windows.Media.Effects.DropShadowEffect.OpacityProperty,new DoubleAnimation(strength,TimeSpan.FromMilliseconds(Design.Instant?0:320)));
+            navDelay.Stop();
+            if(!navOpen&&IsActive&&!SettingsShowing&&e.LeftButton==MouseButtonState.Released)
+                RevealNavigation(true);
+        }
+
+        Grid BuildAutoNavigation()
+        {
+            // Reserve the strip's hit area so neither the page nor the window controls move.
+            navArea=new Grid {Background=Brushes.Transparent,VerticalAlignment=VerticalAlignment.Top,Height=38};
+            currentTabIcon=new Button {
+                Width=38,Height=28,Margin=new Thickness(40,0,0,0),HorizontalAlignment=HorizontalAlignment.Left,
+                Style=(Style)Resources["PlainAction"],Padding=new Thickness(0),Cursor=Cursors.Hand
+            };
+            Design.SetStill(currentTabIcon,true);
+            navContent.Children.Add(currentTabIcon);
+            tabStrip.Reveal=navClip;
+            // Keep the glass rim on the moving edge while the tabs retain their full layout.
+            // Draw the moving rim from the same geometry as the clip. Binding
+            // Width to the animation forced a measure pass on every frame.
+            var rim=(Grid)tabGlass.Edge;
+            rim.Children.Clear();
+            var light=new LinearGradientBrush(Color.FromArgb(155,255,255,255),Color.FromArgb(24,255,255,255),90);
+            var border=new DrawingBrush(new GeometryDrawing(null,new Pen(light,2),navClip)){
+                ViewboxUnits=BrushMappingMode.Absolute,Stretch=Stretch.Fill};
+            rim.SizeChanged+=(s,e)=>{if(e.NewSize.Width>0&&e.NewSize.Height>0)border.Viewbox=new Rect(e.NewSize);};
+            rim.Background=border;
+            tabStrip.Background=Brushes.Transparent;
+            tabStrip.SizeChanged+=(s,e)=>SetNavWidth(false);
+            navArea.Children.Add(tabStrip);
+            // The unused part of the title bar remains draggable even with the tabs hidden.
+            navArea.MouseLeftButtonDown+=(s,e)=>{
+                if(e.OriginalSource==navArea&&e.ClickCount==1)DragMove();
+            };
+            Deactivated+=(s,e)=>{
+                navDelay.Stop();
+                keyboardNav=false;
+                RevealNavigation(false);
+            };
+            navDelay.Tick+=(s,e)=>{
+                navDelay.Stop();
+                if(!keyboardNav&&(!topTrigger.IsMouseOver||!InTabZone(Mouse.GetPosition(navArea).X)))RevealNavigation(false);
+            };
+            topTrigger.MouseEnter+=TrackTabPointer;
+            topTrigger.PreviewMouseMove+=TrackTabPointer;
+            topTrigger.MouseLeave+=(s,e)=>{if(!keyboardNav)navDelay.Start();};
+            navArea.PreviewMouseDown+=(s,e)=>keyboardNav=false;
+            navArea.GotKeyboardFocus+=(s,e)=>{
+                // Focus restoration after Alt+Tab must not pin the strip open.
+                if(!Keyboard.IsKeyDown(Key.Tab)||Keyboard.Modifiers.HasFlag(ModifierKeys.Alt))return;
+                keyboardNav=true;
+                RevealNavigation(true);
+            };
+            navArea.IsKeyboardFocusWithinChanged+=(s,e)=>{
+                if(navArea.IsKeyboardFocusWithin)return;
+                keyboardNav=false;
+                if(!topTrigger.IsMouseOver||!InTabZone(Mouse.GetPosition(navArea).X))navDelay.Start();
+            };
+            currentTabIcon.Click+=(s,e)=>{
+                keyboardNav=InputManager.Current.MostRecentInputDevice is KeyboardDevice;
+                RevealNavigation(true);
+                var active=navigationButtons.FirstOrDefault(b=>Equals(b.Tag,page));
+                if(active!=null)active.Focus();
+            };
+            navArea.PreviewKeyDown+=(s,e)=>{
+                if(e.Key==Key.Escape&&navOpen)
+                {
+                    keyboardNav=false;
+                    Keyboard.ClearFocus();
+                    RevealNavigation(false);
+                    e.Handled=true;
+                }
+                else if(e.Key==Key.Tab||e.Key==Key.Left||e.Key==Key.Right)
+                {
+                    keyboardNav=true;
+                    RevealNavigation(true);
+                    if(e.Key!=Key.Tab)
+                    {
+                        navArea.MoveFocus(new TraversalRequest(e.Key==Key.Right?FocusNavigationDirection.Right:FocusNavigationDirection.Left));
+                        e.Handled=true;
+                    }
+                }
+            };
+            return navArea;
+        }
+
+        void RevealNavigation(bool open)
+        {
+            if(open==navOpen)return;
+            navOpen=open;
+            navLayers.IsEnabled=open;
+            currentTabIcon.IsHitTestVisible=!open;
+            currentTabIcon.IsTabStop=!open;
+            bool animate=preferences.Motion&&!preferences.PerformanceMode;
+            SetNavWidth(animate);
+            FadeNav(navLayers,open,animate?260:0);
+            FadeNav(currentTabIcon,!open,animate?155:0);
+        }
+
+        // Reveal a single pane from a stationary logo. Clipping keeps label metrics and
+        // the cached glass backdrop stable, including when reversing partway through.
+        void SetNavWidth(bool animate)
+        {
+            var end=new Rect(0,0,navOpen?Math.Max(RestWidth,tabStrip.ActualWidth):RestWidth,32);
+            var start=navClip.Rect;
+            navClip.BeginAnimation(RectangleGeometry.RectProperty,null);
+            navClip.Rect=end;
+            if(!animate||start==end)return;
+            var reveal=PlayerBar.Smooth(new RectAnimation(start,end,TimeSpan.FromMilliseconds(navOpen?420:340)){
+                EasingFunction=new CubicEase {EasingMode=navOpen?EasingMode.EaseOut:EasingMode.EaseInOut},FillBehavior=FillBehavior.Stop});
+            navClip.BeginAnimation(RectangleGeometry.RectProperty,reveal);
+        }
+
+        static void FadeNav(UIElement element,bool visible,int ms)
+        {
+            double from=element.Opacity;
+            element.BeginAnimation(OpacityProperty,null);
+            element.Opacity=visible?1:0;
+            if(ms>0)element.BeginAnimation(OpacityProperty,PlayerBar.Smooth(new DoubleAnimation(from,element.Opacity,
+                TimeSpan.FromMilliseconds(ms)){EasingFunction=new QuadraticEase{EasingMode=EasingMode.EaseInOut},FillBehavior=FillBehavior.Stop}));
         }
         void BuildModernBody()
         {
-            var body=Compactable(new DockPanel {Margin=new Thickness(16,8,16,14)});Grid.SetColumn(body,1);workspace.Children.Add(body);modernBody=body;
+            var body=new DockPanel {Margin=new Thickness(16,8,16,14)};Grid.SetColumn(body,1);workspace.Children.Add(body);modernBody=body;
             var top=new DockPanel {Height=42,LastChildFill=true,Margin=new Thickness(0,0,0,4)};
-            DockPanel.SetDock(top,Dock.Top);
-            body.Children.Add(top);
+            topTrigger=new Border {Background=Brushes.Transparent,Margin=new Thickness(-16,-8,-16,0),Padding=new Thickness(16,8,16,0),Child=top};
+            DockPanel.SetDock(topTrigger,Dock.Top);
+            body.Children.Add(topTrigger);
             // The tab strip sits on the left of the top row; the window buttons sit on the right.
-            DockPanel.SetDock(tabStrip,Dock.Left);top.Children.Add(tabStrip);
-            top.SizeChanged+=(s,e)=>FitTabs(Math.Max(120,e.NewSize.Width-150));
+            var navigation=BuildAutoNavigation();
+            DockPanel.SetDock(navigation,Dock.Left);top.Children.Add(navigation);
+            top.SizeChanged+=(s,e)=>FitTabs(Math.Max(120,e.NewSize.Width-190));
             var group=new StackPanel {Orientation=Orientation.Horizontal};
-            buttonsGlass=new LiquidGlass(11);
-            var chrome=new Border {Padding=new Thickness(4,2,4,2),Child=group,Height=34,VerticalAlignment=VerticalAlignment.Top};
+            buttonsGlass=new LiquidGlass(11,topBar:true);
+            var chrome=new Border {Padding=new Thickness(4,1,4,1),Child=group,Height=32,VerticalAlignment=VerticalAlignment.Top};
             // The window buttons sit on the same glass as the tabs.
             chrome.Child=null;buttonsGlass.Content=new Border {Padding=chrome.Padding,Child=group};chrome.Padding=new Thickness(0);chrome.Child=buttonsGlass;
             DockPanel.SetDock(chrome,Dock.Right);top.Children.Add(chrome);
             windowButtons=chrome;chrome.Loaded+=(s,e)=>UpdatePageClip();chrome.SizeChanged+=(s,e)=>UpdatePageClip();
             AddWindowButtons(group);
+            settingsGlass=new LiquidGlass(11,topBar:true) {Width=36,Height=32,VerticalAlignment=VerticalAlignment.Top,
+                Margin=new Thickness(8,0,8,0),Content=settingsRailButton};
+            DockPanel.SetDock(settingsGlass,Dock.Right);
+            top.Children.Add(settingsGlass);
             var drag=new Border {Background=Brushes.Transparent};
             drag.MouseLeftButtonDown+=(s,e)=>
             {
@@ -372,15 +461,15 @@ namespace Lucent
             playerBar.Backdrop.On=!preferences.PerformanceMode;
             playerBar.SetGlass(GlassOn);
             playerBar.SetBlurSources(ambientBackdrop,flowHost,pageHost);
-            foreach(var glass in new[]{tabGlass,buttonsGlass})if(glass!=null){glass.SetSources(ambientBackdrop,flowHost);glass.BlurOn=GlassOn;}
             // The buttons' glass sees what the bar sees (and the full-window player when it is open), tinted with the bar's own color, so pill and bar are one material.
-            if(dockGlass!=null){dockGlass.SetSources(ambientBackdrop,flowHost,pageHost);dockGlass.BlurOn=GlassOn;dockGlass.Tint=playerBar.Surface;}
+            if(dockGlass!=null)dockGlass.Tint=playerBar.Surface;
             // The bar wears exactly the buttons' glass: the same blur of what is behind, the bar's color over it and the same light white veil, sheen and rim.
             barGlass=new LiquidGlass(14);
-            barGlass.SetSources(ambientBackdrop,flowHost,pageHost);barGlass.BlurOn=GlassOn;barGlass.Tint=playerBar.Surface;
+            barGlass.Tint=playerBar.Surface;
             var barFace=new Grid {IsHitTestVisible=false};
             barFace.Children.Add(barGlass);
-            barFace.Children.Add(new Border {Background=MakeFrozen(Color.FromArgb(22,255,255,255)),CornerRadius=new CornerRadius(14),IsHitTestVisible=false});
+            barFace.Children.Add(new Border {Background=MakeFrozen(Color.FromArgb(22,255,255,255)),Opacity=.3,CornerRadius=new CornerRadius(14),IsHitTestVisible=false});
+            ApplyGlassBlur();
             playerBar.UseFace(barFace);
             // The bar grows out of the buttons' glass when it opens, and shrinks back into it.
             playerBar.GrowFrom=()=>
@@ -393,11 +482,13 @@ namespace Lucent
             playerBar.LayoutUpdated+=(s,e)=>playerBar.FitBlur();
             pageArea=new Grid();
             pageArea.Children.Add(pageHost);
+            AddFloatingGameBack();
             pageArea.Children.Add(playerBar);
             // The page is laid out from the top of the window, behind the strip with the window buttons (which is drawn above it and still drags the window).
             pageArea.Margin=new Thickness(0,-PageTop,0,0);
             body.Children.Add(pageArea);
-            Panel.SetZIndex(top,10);
+            // The page extends under the header. Only siblings in body share a stacking order.
+            Panel.SetZIndex(topTrigger,10);
             if(preferences.PlayerBarOpen)playerBarOpen=true;
         }
         // Minimize, maximize and close, for the title area and for the full-window player.
@@ -417,7 +508,7 @@ namespace Lucent
         const double WindowInk=Design.WindowInk;
         Border playerDock;
         DockPanel modernBody;
-        // The player buttons float over the right end of the player bar, so they follow the page's margins (smaller in compact mode).
+        // The player buttons float over the right end of the player bar, so they follow the page's margins.
         internal void PlaceDock()
         {
             if(playerDock==null)return;
@@ -502,8 +593,8 @@ namespace Lucent
             try
             {
                 if(keep!="big")SetBigPlayerOpen(false);
-                if(keep!="window"&&bigPlayerWindow!=null)bigPlayerWindow.Close();
-                if(keep!="mini"&&mediaPlayer!=null)mediaPlayer.Close();
+                if(keep!="window"&&bigPlayerWindow!=null)bigPlayerWindow.CloseImmediately();
+                if(keep!="mini"&&mediaPlayer!=null)mediaPlayer.CloseImmediately();
             }
             finally{switchingPlayers=false;}
         }
@@ -551,11 +642,19 @@ namespace Lucent
             // The page makes room above the bar, and the buttons' pill fades, since the bar is behind them now.
             // The page runs on underneath the bar (the bar is glass), so what scrolls past shows through it; the page's end keeps clear of the bar.
             pageInset=show?PlayerBar.PageInset:0;
-            // Only the page in view glides to its new room; the others (hidden, but kept laid out) are simply given it, so they are not laid out again at every step.
-            foreach(var holder in pageHolders.Values)
+            // Reserve the scroll extent once. At the bottom of a long page,
+            // visually ease out the offset that would otherwise snap on close.
+            if(content!=null)
             {
-                if(ReferenceEquals(holder,content)&&!Design.Instant)holder.BeginAnimation(MarginProperty,new ThicknessAnimation(new Thickness(0,PageTop,0,pageInset),TimeSpan.FromMilliseconds(show?260:200)){EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut}});
-                else{holder.BeginAnimation(MarginProperty,null);holder.Margin=new Thickness(0,PageTop,0,pageInset);}
+                double excess=!show&&contentScroll!=null?Math.Max(0,contentScroll.VerticalOffset-
+                    Math.Max(0,contentScroll.ScrollableHeight-PlayerBar.PageInset)):0;
+                content.Margin=new Thickness(0,PageTop,0,pageInset);
+                if(excess>0&&!Design.Instant)
+                {
+                    var shift=new TranslateTransform();content.RenderTransform=shift;
+                    shift.BeginAnimation(TranslateTransform.YProperty,PlayerBar.Smooth(new DoubleAnimation(-excess,0,TimeSpan.FromMilliseconds(200)){
+                        EasingFunction=new CubicEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop}));
+                }
             }
             // The pill hands over to the bar without ever showing inside it: its glass and border go the moment the bar starts growing (the bar starts as exactly
             // the pill's shape), and come back only once the bar has shrunk all the way into it. (Fading them across the motion showed a box inside the bar.)
@@ -592,21 +691,23 @@ namespace Lucent
         {
             Design.EnableSliderJump();
             InstallWindowMotion();
-            logoSunset=null;ApplySunsetLogo();
             root.Children.Insert(0,ambientBackdrop);Panel.SetZIndex(ambientBackdrop,0);
             // Moving colors sit just above the still ones, under everything else, with a little shade so text stays easy to read.
             flowHost.Children.Add(flowBackdrop);
-            flowHost.Children.Add(sunsetBackdrop);
             root.Children.Insert(1,flowHost);Panel.SetZIndex(flowHost,1);
             StateChanged+=(s,e)=>
             {
-                flowBackdrop.Hold(WindowState==WindowState.Minimized);
-                // The sunset rests while the window is minimized.
-                if(WindowState==WindowState.Minimized)sunsetBackdrop.Stop();else if(sunsetBackdrop.IsVisible)sunsetBackdrop.Start();
+                SettleSettingsWhenHidden();
+                HoldFlowForShell();
+            };
+            IsVisibleChanged+=(s,e)=>
+            {
+                SettleSettingsWhenHidden();
+                HoldFlowForShell();
             };
             // While the window is being dragged larger or smaller the colors rest, so every frame goes to resizing.
             var resizeSettle=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(220)};
-            resizeSettle.Tick+=(s,e)=>{resizeSettle.Stop();flowBackdrop.Hold(WindowState==WindowState.Minimized);WakePages();};
+            resizeSettle.Tick+=(s,e)=>{resizeSettle.Stop();HoldFlowForShell();WakePages();};
             SizeChanged+=(s,e)=>{flowBackdrop.Hold(true);resizeSettle.Stop();resizeSettle.Start();if(e.WidthChanged||e.HeightChanged)RestPages();};
             gifShade=new Border {IsHitTestVisible=false,Visibility=Visibility.Collapsed,Background=new LinearGradientBrush(new GradientStopCollection {new GradientStop(Color.FromArgb(50,0,0,0),0),new GradientStop(Color.FromArgb(155,0,0,0),1)},new Point(0,0),new Point(0,1))};
             Panel.SetZIndex(gifShade,2);
@@ -626,7 +727,7 @@ namespace Lucent
                 else if(e.Key==Key.Escape&&zoomed&&!e.Handled)
                 {
                     // A way out that needs no shortcut: Lucent keeps the keyboard even while the zoom is up.
-                    zoomed=false;zoomHoldActive=false;zoomFromButton=false;
+                    zoomed=false;zoomHoldActive=false;
                     UpdateEffects();
                     e.Handled=true;
                 }
@@ -670,7 +771,7 @@ namespace Lucent
         {
             // With the window hidden or minimized the app does not draw anything for the music, but a player window of its own (mini, popped out) still needs to know when the music is gone.
             bool hidden=!IsVisible||WindowState==WindowState.Minimized;
-            if(readingPalette||closing||!preferences.MediaControls||(hidden&&mediaPlayer==null&&bigPlayerWindow==null))return;
+            if(movingWindow||readingPalette||closing||!preferences.MediaControls||(hidden&&mediaPlayer==null&&bigPlayerWindow==null))return;
             readingPalette=true;
             try
             {
@@ -680,6 +781,7 @@ namespace Lucent
                 if(hidden)return;
                 SetMediaAvailable(track!=null);PlayHistory.Add(track);
                 ambientTrack=track;
+                if(bigPlayerView!=null&&!bigPlayerOpen&&track!=null)bigPlayerView.Core.PrepareArtwork(track.Artwork);
                 UpdateFlowBackdrop();
                 if(customBackgroundLoaded&&preferences.Artwork)
                 {
@@ -693,30 +795,6 @@ namespace Lucent
                 colorSync.AfterFlush(UpdateHome);
             }
             catch{ }finally{readingPalette=false;}
-        }
-        // Coming back from the tray or the taskbar: nothing was read while the window was away, so the song may have changed. It is read once now (quickly, or not
-        // at all if that takes too long), and when it is another song its colors are put in place without a fade, before the window shows.
-        bool snapColors;
-        async Task RefreshColorsBeforeShowing()
-        {
-            if(readingPalette||closing||!preferences.MediaControls)return;
-            readingPalette=true;
-            try
-            {
-                var read=paletteSession.Read();
-                if(await Task.WhenAny(read,Task.Delay(120))!=read||closing)return;
-                var track=read.Result;
-                string key=track==null?"":track.Source+"|"+track.Title+"|"+track.Artist;
-                if(key==paletteTrack&&MediaSession.SameArtwork(paletteArtwork,track==null?null:track.Artwork))return;
-                if(customBackgroundLoaded&&preferences.Artwork)return;
-                snapColors=true;Design.Instant=true;
-                SetMediaAvailable(track!=null);ambientTrack=track;
-                PrepareTrackColors(track);UpdateHome();
-                // The pictures of the new colors are made off the UI thread; they are in place a moment later.
-                await Task.Delay(140);
-            }
-            catch(Exception){}
-            finally{snapColors=false;Design.Instant=preferences.PerformanceMode;readingPalette=false;}
         }
         // Works out the colors of a song's cover (once per song) and starts the change to them.
         void PrepareTrackColors(MediaTrack track)
@@ -734,8 +812,7 @@ namespace Lucent
                 bitmap.EndInit();
                 bitmap.Freeze();
                 paletteBitmap=bitmap;
-                // The song's own color, worked out from its cover even while the theme stands in for it.
-                mediaAccent=Design.Palette(Sunset?Design.TowardDominant(bitmap):PaletteField);
+                mediaAccent=Design.Palette(PaletteField);
             }
             UpdateAmbientColor();
         }
@@ -743,7 +820,7 @@ namespace Lucent
         // shown at the same moment the colors start.
         void HoldForColors(MediaTrack track,Action show)
         {
-            if(TestMode||track==null||preferences.PerformanceMode||!Adaptive||Sunset||(customBackgroundLoaded&&preferences.Artwork)||!IsVisible||WindowState==WindowState.Minimized){show();return;}
+            if(TestMode||track==null||preferences.PerformanceMode||!Adaptive||(customBackgroundLoaded&&preferences.Artwork)||!IsVisible||WindowState==WindowState.Minimized){show();return;}
             try{PrepareTrackColors(track);}catch(Exception){show();return;}
             colorSync.AfterFlush(show);
         }
@@ -752,7 +829,6 @@ namespace Lucent
         // The same colors as the players: the same cover, light, color and shade (only how fast it drifts differs), so the app, the bar and every player match.
         readonly FlowingBackdrop flowBackdrop=new FlowingBackdrop {Player=true,LightCap=185,Lively=true,Speed=1.9,Travel=1.5,Shade=.45,Detail=FlowingBackdrop.BigDetail};
         readonly Grid flowHost=new Grid {Visibility=Visibility.Collapsed,IsHitTestVisible=false};
-        readonly SunsetBackdrop sunsetBackdrop=new SunsetBackdrop {Visibility=Visibility.Collapsed};
         BitmapSource flowCover;
         // The cover as the backdrops see it: its minor colors pulled to the one it has the most of. (The sections keep following the cover's average.)
         BitmapSource fieldSource,fieldResult;
@@ -760,20 +836,24 @@ namespace Lucent
         {
             get
             {
-                // The sunset keeps all its colors (pulling them toward the main one would leave one flat pink).
-                if(Sunset)return ColorBitmap;
                 if(paletteBitmap==null)return null;
                 if(!ReferenceEquals(fieldSource,paletteBitmap)){fieldSource=paletteBitmap;fieldResult=Design.TowardDominant(paletteBitmap);}
                 return fieldResult;
             }
         }
-        // What the glass surfaces blur: the window's colors, the moving colors on top (the Vice Sunset itself when it is on: blurring that smooth gradient
-        // gives the same frosted look as with the song's colors, where blurring the small still copy beneath it showed faint lines) and the page.
-        // The one exception is the buttons' glass over the full-window player: copying that player at every frame made it lag, so it takes a dark veil there.
-        void RefreshGlassSources(bool sunset){ApplyGlassBlur();}
         void ApplyGlassBlur()
         {
-            foreach(var glass in new[]{tabGlass,buttonsGlass,barGlass})if(glass!=null)glass.BlurOn=GlassOn;
+            var gif=GlassOn&&preferences.Artwork&&customBackgroundLoaded&&gifShade!=null?animatedBackground:null;
+            foreach(var glass in new[]{tabGlass,settingsGlass,buttonsGlass})
+            {
+                if(glass==null)continue;
+                glass.SetGlassBackdrop(ambientBackdrop,flowHost,gif,gifShade);
+                glass.BlurOn=GlassOn;
+            }
+            if(pageHost!=null)
+                foreach(var glass in new[]{barGlass,dockGlass})
+                    if(glass!=null)glass.SetGlassBackdrop(ambientBackdrop,flowHost,gif,gifShade,pageHost);
+            if(barGlass!=null)barGlass.BlurOn=GlassOn;
             if(dockGlass!=null)dockGlass.BlurOn=GlassOn&&!bigPlayerOpen;
         }
         // True when the moving colors are being worked out for a new cover.
@@ -793,40 +873,29 @@ namespace Lucent
             if(backdropsCovered){flowHost.Visibility=Visibility.Hidden;flowBackdrop.SetActive(false);return false;}
             bool started=false;
             bool allowed=preferences.AnimatedBackground&&!preferences.PerformanceMode&&!(customBackgroundLoaded&&preferences.Artwork);
-            bool music=allowed&&Adaptive&&ColorBitmap!=null;
+            bool music=allowed&&Adaptive&&paletteBitmap!=null;
             // With nothing playing (or the music's colors off) the idle colors drift instead: deep blue, indigo and teal.
             // (Not in the tests' window, which never pauses the colors the way the app does while settings move.)
             bool idle=allowed&&!music&&!TestMode;
             bool want=music||idle;
-            // The Vice Sunset theme has its own moving background (the GTA VI gradient) in place of the song's colors.
-            bool sunset=Sunset&&allowed;
-            sunsetBackdrop.Visibility=sunset?Visibility.Visible:Visibility.Collapsed;
-            flowBackdrop.Visibility=sunset?Visibility.Collapsed:Visibility.Visible;
-            if(sunset)
-            {
-                flowHost.Visibility=Visibility.Visible;flowHost.Opacity=1;
-                flowBackdrop.SetActive(false);
-                RefreshGlassSources(true);
-                return false;
-            }
             flowHost.Visibility=want?Visibility.Visible:Visibility.Collapsed;
             if(want)
             {
-                var field=music?ColorBitmap:FlowingBackdrop.IdleCover();
+                var field=music?paletteBitmap:FlowingBackdrop.IdleCover();
                 if(!ReferenceEquals(flowCover,field)){flowCover=field;started=flowBackdrop.SetCover(field);}
                 // The moving colors are a fixed amount, not tied to the color amount, which would have left them nearly invisible.
                 flowHost.Opacity=1;
             }
             // The colors keep drifting while the song is paused (they only rest when nothing is loaded): freezing the moment you paused looked broken.
             flowBackdrop.SetActive(want&&(ambientTrack!=null||idle));
-            RefreshGlassSources(false);
+            ApplyGlassBlur();
             return started;
         }
         // The window's colors, the moving colors, the bar's band and the tint of the sections and the bar all follow the cover, and they change together
         // (the sections used to change first, because the others take a moment to work out).
         readonly ColorSync colorSync=new ColorSync();
         // The colors of what is playing show in the interface unless adaptive colors are off, or performance mode (which turns off what is only for show).
-        bool Adaptive {get{return (preferences.AdaptiveTheme&&preferences.MediaControls||Sunset)&&!preferences.PerformanceMode;}}
+        bool Adaptive {get{return (preferences.AdaptiveTheme&&preferences.MediaControls)&&!preferences.PerformanceMode;}}
         // Media controls switched off or on: off closes every player, hides the player buttons and the bar, and drops the music's colors; on, the next read brings them back.
         void ApplyMediaControls()
         {
@@ -856,17 +925,16 @@ namespace Lucent
         void UpdateAmbientColor()
         {
             // Surfaces are plain white veils, so the backdrop alone carries the color.
-            Color accent=Adaptive?customBackgroundLoaded&&preferences.Artwork?animatedBackground.AccentColor:ColorAccent:Color.FromRgb(46,46,48);
-            RefreshTabGlow();
+            Color accent=Adaptive?customBackgroundLoaded&&preferences.Artwork?animatedBackground.AccentColor:mediaAccent:Color.FromRgb(46,46,48);
             double strength=Math.Max(0,Math.Min(1,preferences.ThemeIntensity));
-            bool colored=Adaptive&&(paletteArtwork!=null||customBackgroundLoaded||ColorAccent!=Color.FromRgb(46,46,48));
-            colorSync.Enabled=!TestMode&&!preferences.PerformanceMode&&!snapColors;
+            bool colored=Adaptive&&(paletteArtwork!=null||customBackgroundLoaded||mediaAccent!=Color.FromRgb(46,46,48));
+            colorSync.Enabled=!TestMode&&!preferences.PerformanceMode;
             ambientBackdrop.Sync=flowBackdrop.Sync=colorSync;
             if(playerBar!=null)playerBar.Backdrop.Sync=colorSync;
             int round=colorSync.Begin(),waiting=0;
             if(ambientBackdrop.SetPalette(accent,strength,colored,Adaptive&&!(customBackgroundLoaded&&preferences.Artwork)?PaletteField:null))waiting++;
             // The sections follow what the cover is made of as a whole, not its most colorful patch (a black cover with a little green is still a dark cover).
-            Color tone=colored&&ColorBitmap!=null&&Adaptive&&!(customBackgroundLoaded&&preferences.Artwork)?Design.Average(ColorBitmap):accent;
+            Color tone=colored&&paletteBitmap!=null&&Adaptive&&!(customBackgroundLoaded&&preferences.Artwork)?Design.Average(paletteBitmap):accent;
             if(playerBar!=null&&playerBar.Backdrop.SetCover(Adaptive&&!(customBackgroundLoaded&&preferences.Artwork)?PaletteField:null,accent,colored,strength))waiting++;
             if(UpdateFlowBackdrop())waiting++;
             // The tint of the sections and of the bar begins with the others (at once when none of them has anything new to work out).
@@ -874,22 +942,23 @@ namespace Lucent
             colorSync.Expect(round,waiting,()=>
             {
                 UpdateSurfacePalette(accent,tint,tone);
-                // The player bar (and the buttons' glass, which shares its color) always follows the song, even while the Vice Sunset colors the rest of the app.
-                Color barTone=tone;double barTint=tint;
-                if(Sunset){bool song=paletteBitmap!=null;barTone=song?Design.Average(paletteBitmap):Color.FromRgb(46,46,48);barTint=song?Math.Max(strength,.6):0;}
-                if(playerBar!=null)TransitionColor(playerBar.Surface,SolidColorBrush.ColorProperty,PlayerBar.SurfaceColor(barTone,barTint,band,glassy));
+                if(playerBar!=null)TransitionColor(playerBar.Surface,SolidColorBrush.ColorProperty,PlayerBar.SurfaceColor(tone,tint,band,glassy));
             });
         }
         readonly SolidColorBrush optionSurface=new SolidColorBrush(Color.FromRgb(32,32,33));
         readonly SolidColorBrush selectionSurface=new SolidColorBrush(Color.FromRgb(48,48,49));
         readonly SolidColorBrush trackSurface=new SolidColorBrush(Color.FromRgb(46,46,47));
-        readonly SolidColorBrush settingsGroupSurface=new SolidColorBrush(Color.FromRgb(35,35,36));
+        readonly SolidColorBrush settingsGroupSurface=new SolidColorBrush(Color.FromArgb(15,255,255,255));
+        // The blurred page supplies the artwork. Reveal a little more of it near the header.
+        readonly LinearGradientBrush settingsSurface=new LinearGradientBrush(Color.FromRgb(13,13,14),Color.FromRgb(10,10,11),90);
         readonly SolidColorBrush settingsOptionSurface=new SolidColorBrush(Color.FromRgb(40,40,42)),settingsSelectionSurface=new SolidColorBrush(Color.FromRgb(51,51,53));
         readonly SolidColorBrush tooltipSurface=new SolidColorBrush(Color.FromRgb(24,24,26)),settingsTooltipSurface=new SolidColorBrush(Color.FromRgb(24,24,26));
         void InitializeMutablePalette()
         {
             // Starting at the final veils avoids fading through gray on launch.
             foreach(var stop in cardSurface.GradientStops)stop.Color=Veil(11);
+            foreach(var stop in settingsSurface.GradientStops)
+                stop.BeginAnimation(GradientStop.ColorProperty,new ColorAnimation(stop.Color,stop.Color,TimeSpan.Zero));
             sidebarSurface.Color=RailFor(Colors.Black,0);
             displaySurface.Color=Veil(11);
             selectedDisplaySurface.Color=Veil(26);
@@ -923,8 +992,7 @@ namespace Lucent
         static Color Veil(byte alpha){return Color.FromArgb(alpha,255,255,255);}
         void UpdateSurfacePalette(Color accent,double strength,Color tone)
         {
-            // Settings keep their own neutral look, and the page behind them is seen through them, so its sections go plain while they are open.
-            // (The sections used to go plain while settings were open, which showed as a gray flash of the colors on opening and closing them.)
+            // Keep the underlying page palette intact throughout the Settings transition.
             var section=SectionTint(tone,strength);
             foreach(var stop in cardSurface.GradientStops)TransitionColor(stop,GradientStop.ColorProperty,section);
             TransitionColor(sidebarSurface,SolidColorBrush.ColorProperty,RailFor(tone,strength));
@@ -933,7 +1001,9 @@ namespace Lucent
             TransitionColor(optionSurface,SolidColorBrush.ColorProperty,Veil(22));
             TransitionColor(selectionSurface,SolidColorBrush.ColorProperty,Veil(38));
             TransitionColor(trackSurface,SolidColorBrush.ColorProperty,Veil(26));
-            // Settings deliberately keep their own neutral palette.
+            // Use the same blend as the page, with a near-black base even under bright covers.
+            TransitionColor(settingsSurface.GradientStops[0],GradientStop.ColorProperty,Color.FromArgb((byte)(255-107*strength),13,13,14));
+            TransitionColor(settingsSurface.GradientStops[1],GradientStop.ColorProperty,Color.FromArgb((byte)(255-24*strength),10,10,11));
             double gain=210d/Math.Max(80d,Math.Max(accent.R,Math.Max(accent.G,accent.B)));
             Color rich=Color.FromRgb((byte)Math.Min(255,16+accent.R*gain*strength*.31),(byte)Math.Min(255,16+accent.G*gain*strength*.31),(byte)Math.Min(255,16+accent.B*gain*strength*.31));
             TransitionColor(tooltipSurface,SolidColorBrush.ColorProperty,rich);
@@ -943,10 +1013,22 @@ namespace Lucent
             Color from=(Color)target.GetValue(property);if(from==color)return;
             target.BeginAnimation(property,new ColorAnimation(from,color,TimeSpan.FromMilliseconds(Design.Instant?0:500)){EasingFunction=new SineEase{EasingMode=EasingMode.EaseInOut}});
         }
+        // Index control captions once, without reading editable values or creating visual templates.
+        static void CollectSettingsLabels(DependencyObject node,List<string> labels)
+        {
+            if(node is TextBox||node is ItemsControl)return;
+            var text=node as TextBlock;
+            if(text!=null){labels.Add(text.Text);return;}
+            var content=node as ContentControl;
+            if(content!=null&&content.Content is string){labels.Add((string)content.Content);return;}
+            foreach(var child in LogicalTreeHelper.GetChildren(node))
+                if(child is DependencyObject)CollectSettingsLabels((DependencyObject)child,labels);
+        }
         void BuildFloatingSettings()
         {
             // Hidden retains the measured layout; first opening has no layout build.
             settingsLayer=new Grid {Visibility=Visibility.Hidden,Background=Brushes.Transparent};
+            KeyboardNavigation.SetTabNavigation(settingsLayer,KeyboardNavigationMode.Cycle);
             settingsLayer.Resources["AdaptiveControlBrush"]=settingsOptionSurface;
             settingsLayer.Resources["AdaptiveSelectionBrush"]=settingsSelectionSurface;
             settingsLayer.Resources["AdaptiveTrackBrush"]=new SolidColorBrush(Color.FromRgb(57,57,60));
@@ -963,23 +1045,46 @@ namespace Lucent
             brand.Children.Add(new TextBlock {Text="lucent",FontSize=18,FontWeight=FontWeights.Bold,Margin=new Thickness(10,0,0,0)});
             DockPanel.SetDock(brand,Dock.Bottom);
             menu.Children.Add(brand);
-            var search=new TextBox {Text="",Height=36,VerticalContentAlignment=VerticalAlignment.Center,Margin=new Thickness(12,12,12,17),ToolTip="Search settings",FontSize=13};
+            var search=settingsSearch=new TextBox {VerticalContentAlignment=VerticalAlignment.Center,Margin=new Thickness(39,0,40,0),
+                FontSize=13,FontWeight=FontWeights.Medium,Padding=new Thickness(0),Background=Brushes.Transparent};
             System.Windows.Automation.AutomationProperties.SetName(search,"Search settings");
-            var searchBox=new Grid();
-            searchBox.Children.Add(search);
-            var placeholder=new TextBlock {Text="Search settings…",Foreground=Muted,FontSize=13,Margin=new Thickness(25,22,0,0),IsHitTestVisible=false};
+            var searchBox=new Grid {Height=42};
+            var searchFrame=new Border {CornerRadius=new CornerRadius(11),Background=new SolidColorBrush(Veil(18))};
+            searchBox.Children.Add(searchFrame);searchBox.Children.Add(search);
+            var lens=Design.Icon("Search",18);lens.HorizontalAlignment=HorizontalAlignment.Left;lens.Margin=new Thickness(14,0,0,0);
+            lens.Opacity=.7;lens.IsHitTestVisible=false;searchBox.Children.Add(lens);
+            search.IsKeyboardFocusWithinChanged+=(s,e)=>searchFrame.Background=new SolidColorBrush(Veil(search.IsKeyboardFocusWithin?(byte)29:(byte)18));
+            var placeholder=new TextBlock {Text="Search settings…",Foreground=Muted,FontSize=13,FontWeight=FontWeights.Medium,
+                VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(41,0,0,0),IsHitTestVisible=false};
             searchBox.Children.Add(placeholder);
+            var clear=WindowAction("Close",()=>{search.Clear();search.Focus();});
+            clear.ToolTip=null;clear.Tag="ClearSearch";clear.Visibility=Visibility.Collapsed;
+            clear.HorizontalAlignment=HorizontalAlignment.Right;clear.Margin=new Thickness(0,0,6,0);
+            System.Windows.Automation.AutomationProperties.SetName(clear,"Clear settings search");
+            searchBox.Children.Add(clear);
+            searchBox.MouseLeftButtonDown+=(s,e)=>{if(!e.Handled&&!search.IsMouseOver&&!clear.IsMouseOver)search.Focus();};
+            var noMatches=new TextBlock {Text="No matching settings",Foreground=Muted,FontSize=14,
+                HorizontalAlignment=HorizontalAlignment.Center,Margin=new Thickness(0,44,0,0),Visibility=Visibility.Collapsed};
+            var index=new Dictionary<string,string>();
             var categories=new StackPanel();
-            categories.Children.Add(new TextBlock {Text="Interface",Foreground=Muted,FontSize=12,Margin=new Thickness(9,0,0,9),FontWeight=FontWeights.SemiBold});
-            foreach(string name in new[]{"General","Appearance","Shortcuts","Backgrounds","Mini Player","Discord RPC","Stats","About"})
+            var groups=new[]
             {
-                if(name=="Discord RPC")categories.Children.Add(new TextBlock{Text="Integrations",Foreground=Muted,FontSize=12,FontWeight=FontWeights.SemiBold,Margin=new Thickness(9,24,0,9)});
-                if(name=="Shortcuts")categories.Children.Add(new TextBlock{Text="Application",Foreground=Muted,FontSize=12,FontWeight=FontWeights.SemiBold,Margin=new Thickness(9,24,0,9)});
-                string category=name;
-                var button=SettingsCategoryButton(name,()=>category==settingsCategory);
-                button.Click+=(s,e)=>SelectSettingsCategory(category);
-                settingsCategoryButtons[name]=button;
-                categories.Children.Add(button);
+                new {Title="Lucent",Names=new[]{"General","Shortcuts","Appearance","Backgrounds"}},
+                new {Title="Media and Discord",Names=new[]{"Audio","Mini Player","Discord RPC"}},
+                new {Title="App information",Names=new[]{"Stats","About"}}
+            };
+            foreach(var group in groups)
+            {
+                categories.Children.Add(new TextBlock {Text=group.Title,Foreground=Muted,FontSize=12,
+                    Margin=new Thickness(9,categories.Children.Count==0?0:24,0,9),FontWeight=FontWeights.SemiBold});
+                foreach(string name in group.Names)
+                {
+                    string category=name;
+                    var button=SettingsCategoryButton(name,()=>category==settingsCategory);
+                    button.Click+=(s,e)=>SelectSettingsCategory(category);
+                    settingsCategoryButtons[name]=button;
+                    categories.Children.Add(button);
+                }
             }
             // One highlight behind every row, which slides to whichever row is selected.
             settingsPill=new Border {Height=32,VerticalAlignment=VerticalAlignment.Top,CornerRadius=new CornerRadius(9),Background=new SolidColorBrush(Color.FromRgb(44,44,46)),IsHitTestVisible=false,RenderTransform=new TranslateTransform()};
@@ -990,75 +1095,100 @@ namespace Lucent
             menu.Children.Add(categoryList);
             search.TextChanged+=(s,e)=>
             {
-                placeholder.Visibility=string.IsNullOrWhiteSpace(search.Text)?Visibility.Visible:Visibility.Collapsed;
-                string query=search.Text.Trim();string first=null;
+                placeholder.Visibility=search.Text.Length==0?Visibility.Visible:Visibility.Collapsed;
+                clear.Visibility=search.Text.Length==0?Visibility.Collapsed:Visibility.Visible;
+                string query=search.Text.Trim();
+                var words=query.Split(new[]{' ','-'},StringSplitOptions.RemoveEmptyEntries);
                 foreach(var entry in settingsCategoryButtons)
                 {
-                    string terms=entry.Key=="Shortcuts"?"Shortcuts keys bind resolution crosshair zoom music next previous":entry.Key=="Appearance"?"Appearance theme colors adaptive background motion":entry.Key=="Mini Player"?"Mini Player media music player position topmost lyrics size center background movement speed hide controls idle window size reset":entry.Key=="Backgrounds"?"Backgrounds gif animated custom picture preview import wallpaper":entry.Key=="Discord RPC"?"Discord RPC Rich Presence status activity playing game with lucent profile ptb canary":entry.Key=="Stats"?"Stats statistics numbers usage time launches zoom resolution games fun":entry.Key=="General"?"General startup Windows tray audio sound volume footsteps limit import":"About lucent version";
-                    bool show=query.Length==0||terms.IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0;
+                    if(!index.ContainsKey(entry.Key))
+                    {
+                        SectionPanel section;
+                        var labelsForSearch=new List<string> {entry.Key,SettingsSearchTerms(entry.Key),SettingsBlurb(entry.Key)};
+                        if(settingsSections.TryGetValue(entry.Key,out section))CollectSettingsLabels(section.Content,labelsForSearch);
+                        index[entry.Key]=string.Join(" ",labelsForSearch);
+                    }
+                    bool show=words.All(word=>index[entry.Key].IndexOf(word,StringComparison.OrdinalIgnoreCase)>=0);
                     entry.Value.Visibility=show?Visibility.Visible:Visibility.Collapsed;
                     if(settingsCards.ContainsKey(entry.Key))settingsCards[entry.Key].Visibility=entry.Value.Visibility;
-                    if(show&&first==null)first=entry.Key;
                 }
-                // Searching shows the cards that match.
-                if(query.Length>0&&!settingsOverviewShown)ShowSettingsOverview();
+                noMatches.Visibility=settingsCards.Values.Any(card=>card.Visibility==Visibility.Visible)?Visibility.Collapsed:Visibility.Visible;
+                if(query.Length>0&&!settingsOverviewShown)ShowSettingsOverview(true);
             };
             // The overview: the search box, then one card per category.
             settingsOverview=new StackPanel();
             searchBox.Margin=new Thickness(0,0,0,16);
-            search.Margin=new Thickness(0);placeholder.Margin=new Thickness(13,10,0,0);
             settingsOverview.Children.Add(searchBox);
-            var cardGrid=new WrapPanel();
-            foreach(var entry in settingsCategoryButtons)
+            var cardGroups=new List<WrapPanel>();
+            foreach(var group in groups)
             {
-                var card=SettingsCategoryCard(entry.Key);
-                settingsCards[entry.Key]=card;cardGrid.Children.Add(card);
+                var headingText=new TextBlock {Text=group.Title,FontSize=13,FontWeight=FontWeights.SemiBold,Foreground=Muted,
+                    Margin=new Thickness(0,0,0,2)};
+                var cards=new WrapPanel {Margin=new Thickness(-6,0,-6,0)};
+                foreach(string name in group.Names)
+                {
+                    var card=SettingsCategoryCard(name);
+                    settingsCards[name]=card;
+                    cards.Children.Add(card);
+                }
+                cardGroups.Add(cards);
+                settingsOverview.Children.Add(new StackPanel {Margin=new Thickness(0,0,0,12),Children={headingText,cards}});
             }
-            settingsOverview.Children.Add(cardGrid);
-            settingsOverview.SizeChanged+=(s,e)=>
-            {
-                // Two or three cards across, whatever the width of the window.
-                int across=e.NewSize.Width>640?3:e.NewSize.Width>400?2:1;
-                double width=Math.Max(150,Math.Floor((e.NewSize.Width-across*12)/across));
-                foreach(FrameworkElement child in cardGrid.Children)child.Width=width;
+            settingsOverview.Children.Add(noMatches);
+            search.PreviewKeyDown+=(s,e)=>{
+                if(e.Key!=Key.Enter||string.IsNullOrWhiteSpace(search.Text))return;
+                var match=settingsCards.FirstOrDefault(pair=>pair.Value.Visibility==Visibility.Visible);
+                if(match.Key!=null)SelectSettingsCategory(match.Key);
+                e.Handled=true;
             };
-            var right=new DockPanel {Background=new SolidColorBrush(Color.FromRgb(19,19,20)),Margin=new Thickness(0),LastChildFill=true};
+            Action arrangeCategories=()=>
+            {
+                foreach(var group in cardGroups)
+                {
+                    var cards=group.Children.Cast<Border>().Where(x=>x.Visibility!=Visibility.Collapsed).ToArray();
+                    var section=(StackPanel)group.Parent;
+                    section.Visibility=cards.Length>0?Visibility.Visible:Visibility.Collapsed;
+                    double space=group.ActualWidth;
+                    if(space<1)continue;
+                    int across=space>=620?2:1;
+                    for(int i=0;i<cards.Length;i++)
+                    {
+                        cards[i].Width=Math.Max(1,Math.Floor(space/across)-12);
+                        cards[i].BorderThickness=i+across<cards.Length?new Thickness(0,0,0,1):new Thickness(0);
+                    }
+                }
+            };
+            foreach(var group in cardGroups)group.SizeChanged+=(s,e)=>arrangeCategories();
+            search.TextChanged+=(s,e)=>arrangeCategories();
+            var right=new DockPanel {Background=settingsSurface,Margin=new Thickness(0),LastChildFill=true};
             layout.Children.Add(right);
-            var heading=new DockPanel {Margin=new Thickness(22,22,16,18)};DockPanel.SetDock(heading,Dock.Top);right.Children.Add(heading);
-            var close=WindowAction("Close",()=>SetSettingsOpen(false));DockPanel.SetDock(close,Dock.Right);heading.Children.Add(close);
+            var heading=new DockPanel {Margin=new Thickness(22,22,16,26)};DockPanel.SetDock(heading,Dock.Top);right.Children.Add(heading);
+            var close=WindowAction("Close",()=>SetSettingsOpen(false));close.ToolTip=null;close.VerticalAlignment=VerticalAlignment.Top;DockPanel.SetDock(close,Dock.Right);heading.Children.Add(close);
             // In a category, a button takes you back to the grid of categories.
-            settingsBack=Action("‹  All settings",ShowSettingsOverview);
-            settingsBack.Padding=new Thickness(12,6,14,6);settingsBack.MinHeight=0;settingsBack.Margin=new Thickness(0,0,12,0);settingsBack.VerticalAlignment=VerticalAlignment.Center;settingsBack.Visibility=Visibility.Collapsed;
+            settingsBack=Action("‹  All settings",()=>ShowSettingsOverview(true));
+            settingsBack.Padding=new Thickness(12,6,14,6);settingsBack.MinHeight=0;settingsBack.Margin=new Thickness(0,0,12,0);settingsBack.VerticalAlignment=VerticalAlignment.Top;settingsBack.Visibility=Visibility.Collapsed;
             DockPanel.SetDock(settingsBack,Dock.Left);heading.Children.Add(settingsBack);
             var labels=new StackPanel();
-            settingsHeading=Text("Appearance",18,true);
+            settingsHeading=Text("Appearance",24,true);
             settingsDescription=Text("",13);
             settingsDescription.Foreground=Muted;
-            // On the grid of categories the title has the settings gear beside it (a category shows its back button there instead).
-            settingsTitleGear=Design.RailIcon("Settings",18);settingsTitleGear.Margin=new Thickness(0,-3,8,0);settingsTitleGear.VerticalAlignment=VerticalAlignment.Center;
-            var titleRow=new StackPanel {Orientation=Orientation.Horizontal};
-            titleRow.Children.Add(settingsTitleGear);titleRow.Children.Add(settingsHeading);
-            labels.Children.Add(titleRow);
+            // The close button and title share a 30-DIP row. A category's
+            // description sits below that row and never shifts the close button.
+            settingsHeading.Margin=new Thickness(0);
+            settingsHeading.VerticalAlignment=VerticalAlignment.Center;
+            labels.Children.Add(new Grid {Height=30,Children={settingsHeading}});
             labels.Children.Add(settingsDescription);
             heading.Children.Add(labels);
             settingsContent=new ContentControl {Focusable=false,Margin=new Thickness(22,0,18,20),RenderTransform=new TranslateTransform()};
-            settingsScroll=new ScrollViewer {Content=settingsContent,VerticalScrollBarVisibility=ScrollBarVisibility.Hidden,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false,Padding=new Thickness(0,0,7,0)};
+            settingsScroll=new LucentScroller {Content=settingsContent,HorizontalScrollBarVisibility=ScrollBarVisibility.Disabled,Focusable=false,Padding=new Thickness(0,0,7,0)};
             right.Children.Add(settingsScroll);
-            var settingsMove=new TransformGroup();
-            settingsMove.Children.Add(new ScaleTransform(1,1));settingsMove.Children.Add(new TranslateTransform());
-            settingsCard=new Border {RenderTransformOrigin=new Point(.5,.5),RenderTransform=settingsMove,Child=layout,CornerRadius=new CornerRadius(18),BorderBrush=Brushes.Black,BorderThickness=new Thickness(7),ClipToBounds=true,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,28,0,0)};
-            settingsCard.SizeChanged+=(s,e)=>layout.Clip=new RectangleGeometry(new Rect(0,0,layout.ActualWidth,layout.ActualHeight),12,12);
+            settingsCard=new Border {RenderTransformOrigin=new Point(.5,.5),RenderTransform=new ScaleTransform(1,1),Child=layout,CornerRadius=new CornerRadius(20),ClipToBounds=true,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Center,Margin=new Thickness(0,28,0,0)};
+            settingsCard.SizeChanged+=(s,e)=>layout.Clip=new RectangleGeometry(new Rect(0,0,layout.ActualWidth,layout.ActualHeight),19,19);
             KeyboardNavigation.SetTabNavigation(settingsCard,KeyboardNavigationMode.Cycle);settingsLayer.Children.Add(settingsCard);
-            settingsOverlayGear=ModernNavButton("Settings");
-            settingsOverlayGear.ToolTip=RailTooltip("Settings",settingsOverlayGear,false,settingsTooltipSurface);
-            settingsOverlayGear.HorizontalAlignment=HorizontalAlignment.Left;
-            settingsOverlayGear.VerticalAlignment=VerticalAlignment.Top;
-            settingsLayer.Children.Add(settingsOverlayGear);
-            Design.ShareMotion(settingsRailButton,settingsOverlayGear);
-            // While settings is closed the copy keeps sitting exactly over the sidebar gear, whatever the window does.
-            workspace.LayoutUpdated+=(s,e)=>{if(!settingsOpen)PositionSettingsGear();};
             // The blurred copy of the app behind settings must sit exactly over the app: the brush is mapped to the app's own size, not to the bounds of everything drawn in it
             // (parts of the app draw past its edge, like the blur under the player bar, and that made the copy look zoomed in).
+            settingsBackdropBrush=new VisualBrush(root){AutoLayoutContent=false,Stretch=Stretch.Fill,AlignmentX=AlignmentX.Left,AlignmentY=AlignmentY.Top,TileMode=TileMode.None,ViewboxUnits=BrushMappingMode.Absolute,ViewportUnits=BrushMappingMode.RelativeToBoundingBox,Viewport=new Rect(0,0,1,1)};
+            settingsBackdrop.Fill=settingsBackdropBrush;
             FitSettingsBackdrop();root.SizeChanged+=(s,e)=>FitSettingsBackdrop();
             settingsBackdropLayer.Children.Add(settingsBackdrop);
             windowSurface.ClipToBounds=true;
@@ -1066,9 +1196,10 @@ namespace Lucent
             windowSurface.Children.Add(settingsBackdropLayer);
             Panel.SetZIndex(settingsLayer,20);
             windowSurface.Children.Add(settingsLayer);
-            ShowSettingsOverview();
+            Closed+=(s,e)=>CancelSettingsMotionStart();
+            ShowSettingsOverview(false);
             SizeSettingsPanel();
-            ApplySettingsMotion(0);
+            SetSettingsMotion(0);
         }
         // Aims the growing motion of the settings window at the settings gear, so it looks as if it comes from there.
         void AimSettingsOrigin()
@@ -1084,25 +1215,13 @@ namespace Lucent
             double width=root.ActualWidth,height=root.ActualHeight;
             if(width<=0||height<=0)return;
             const double bleed=24;   // the backdrop rectangle reaches this far past every edge so its blur has no faded border
-            settingsBackdrop.Fill=new VisualBrush(root){Stretch=Stretch.Fill,AlignmentX=AlignmentX.Left,AlignmentY=AlignmentY.Top,TileMode=TileMode.None,ViewboxUnits=BrushMappingMode.Absolute,Viewbox=new Rect(-bleed,-bleed,width+2*bleed,height+2*bleed),ViewportUnits=BrushMappingMode.RelativeToBoundingBox,Viewport=new Rect(0,0,1,1)};
-        }        void SizeSettingsPanel()
+            settingsBackdropBrush.Viewbox=new Rect(-bleed,-bleed,width+2*bleed,height+2*bleed);
+        }
+        void SizeSettingsPanel()
         {
             if(settingsCard==null)return;
             settingsCard.Width=Math.Min(980,Math.Max(600,ActualWidth-130));
             settingsCard.Height=Math.Min(710,Math.Max(400,ActualHeight-110));
-            PositionSettingsGear();
-        }
-        void PositionSettingsGear()
-        {
-            if(settingsOverlayGear==null||settingsRailButton==null||!settingsRailButton.IsLoaded)return;
-            // Measured from the middle of the button. A press or hover scales the button about its middle, and the corner of a scaled button
-            // moves, which used to pull the copy up and to the left by a few pixels whenever the gear was clicked.
-            double halfWidth=settingsRailButton.ActualWidth/2,halfHeight=settingsRailButton.ActualHeight/2;
-            var middle=settingsRailButton.TranslatePoint(new Point(halfWidth,halfHeight),windowSurface);
-            var position=new Point(middle.X-halfWidth,middle.Y-halfHeight);
-            var margin=settingsOverlayGear.Margin;
-            if(Math.Abs(margin.Left-position.X)<.01&&Math.Abs(margin.Top-position.Y)<.01)return;
-            settingsOverlayGear.Margin=new Thickness(position.X,position.Y,0,0);
         }
         readonly Dictionary<string,Border> settingsCards=new Dictionary<string,Border>();
         StackPanel settingsOverview;
@@ -1111,73 +1230,114 @@ namespace Lucent
         // What each category is for, in a line.
         static string SettingsBlurb(string name)
         {
-            return name=="Appearance"?"The way lucent looks and behaves.":name=="Shortcuts"?"Customize global shortcuts. Press Esc while binding to clear a key.":name=="Mini Player"?"The floating mini player: where it opens, how it looks and when its controls hide.":name=="Backgrounds"?"Add your own GIF, preview it, then use it across Lucent.":name=="Stats"?"A few friendly numbers about how you use Lucent.":name=="Discord RPC"?"Show on Discord the game you are playing with Lucent.":name=="General"?"How lucent behaves on your computer.":"A lightweight display and game utility for Windows.";
+            switch(name)
+            {
+                case "General":return "Startup and system tray";
+                case "Appearance":return "Colors, motion and visual effects";
+                case "Audio":return "Volume and loud-sound limiting";
+                case "Shortcuts":return "Hotkeys for Lucent and your games";
+                case "Backgrounds":return "Custom backgrounds and GIFs";
+                case "Mini Player":return "Position, controls and lyrics";
+                case "Discord RPC":return "Show your game on Discord";
+                case "Stats":return "Your activity in Lucent";
+                default:return "Version, updates and app details";
+            }
+        }
+        static string SettingsSearchTerms(string name)
+        {
+            switch(name)
+            {
+                case "General":return "startup Windows tray launch close";
+                case "Appearance":return "theme colors adaptive background motion";
+                case "Shortcuts":return "keys bind resolution crosshair zoom music next previous quick panel hotkey";
+                case "Backgrounds":return "gif animated custom picture preview import wallpaper";
+                case "Audio":return "sound volume footsteps limiter threshold hearing";
+                case "Mini Player":return "media music position topmost lyrics size center background movement speed hide controls idle window size reset";
+                case "Discord RPC":return "Rich Presence status activity playing game with Lucent profile PTB Canary";
+                case "Stats":return "statistics numbers usage time launches zoom resolution games";
+                default:return "Lucent version";
+            }
         }
         // Settings opens as a grid of categories; a category opens on its own page, with a button back to the grid.
-        void ShowSettingsOverview()
+        void ShowSettingsOverview(bool animate)
         {
-            if(settingsOverview==null)return;
-            if(settingsOverviewShown&&settingsContent.Content==settingsOverview)return;
-            bool switching=settingsContent.Content!=null&&IsLoaded;
-            var current=settingsContent.Content as UIElement;
-            var oldParent=current==null?null:VisualTreeHelper.GetParent(current) as ContentControl;
-            settingsContent.Content=null;
-            settingsContent.Content=settingsOverview;
+            if(settingsOverview==null||settingsOverviewShown)return;
             settingsOverviewShown=true;
             settingsBack.Visibility=Visibility.Collapsed;
-            settingsHeading.Text="Settings";
-            settingsDescription.Text="Pick a category.";
-            settingsTitleGear.Visibility=Visibility.Visible;
-            // The line under the title starts where the word Settings starts, not under the gear.
-            settingsDescription.Margin=new Thickness(26,0,0,0);
-            if(switching)
-            {
-                var rise=(TranslateTransform)settingsContent.RenderTransform;
-                settingsContent.BeginAnimation(OpacityProperty,Design.Instant?null:PlayerBar.Smooth(new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(240)){EasingFunction=new SineEase{EasingMode=EasingMode.EaseOut}}));if(Design.Instant)settingsContent.Opacity=1;
-                rise.BeginAnimation(TranslateTransform.YProperty,PlayerBar.Smooth(new DoubleAnimation(10,0,TimeSpan.FromMilliseconds(380)){EasingFunction=new PlayerBar.SpringEase(1,.95)}));
-            }
-            if(settingsScroll!=null)settingsScroll.ScrollToVerticalOffset(0);
+            settingsHeading.Text="Settings";settingsHeading.Foreground=Brushes.White;
+            settingsDescription.Text="";settingsDescription.Visibility=Visibility.Collapsed;
+
+            SetSettingsContent(settingsOverview,animate);
         }
-        // One category as a card: its icon, its name and a line about it.
         Border SettingsCategoryCard(string name)
         {
-            var icon=Design.SettingsIcon(name,22);
-            icon.HorizontalAlignment=HorizontalAlignment.Center;icon.VerticalAlignment=VerticalAlignment.Center;
-            var tile=new Border {Width=44,Height=44,CornerRadius=new CornerRadius(13),Background=new SolidColorBrush(Color.FromArgb(26,255,255,255)),Margin=new Thickness(0,0,14,0),VerticalAlignment=VerticalAlignment.Top,Child=icon};
+            var icon=Design.SettingsIcon(name,21);
+            icon.Opacity=.89;icon.Margin=new Thickness(5,0,18,0);icon.VerticalAlignment=VerticalAlignment.Center;
             var copy=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
-            copy.Children.Add(new TextBlock {Text=name,FontSize=15,FontWeight=FontWeights.Bold});
-            copy.Children.Add(new TextBlock {Text=SettingsBlurb(name),FontSize=12,Foreground=Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,0)});
+            copy.Children.Add(new TextBlock {Text=name,FontSize=15,FontWeight=FontWeights.SemiBold});
+            copy.Children.Add(new TextBlock {Text=SettingsBlurb(name),FontSize=13,Foreground=Muted,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,5,0,0)});
+            var arrow=Design.Icon("Chevron",12);
+            arrow.RenderTransformOrigin=new Point(.5,.5);arrow.RenderTransform=new ScaleTransform(-1,1);
+            arrow.Opacity=.38;arrow.Margin=new Thickness(10,0,6,0);arrow.VerticalAlignment=VerticalAlignment.Center;
             var row=new DockPanel();
-            DockPanel.SetDock(tile,Dock.Left);row.Children.Add(tile);row.Children.Add(copy);
-            var button=new Button {Content=row,Style=(Style)Resources["SettingsRow"],Padding=new Thickness(16,14,16,14),HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Top,MinHeight=96};
+            DockPanel.SetDock(icon,Dock.Left);row.Children.Add(icon);
+            DockPanel.SetDock(arrow,Dock.Right);row.Children.Add(arrow);
+            row.Children.Add(copy);
+            var button=new Button {Content=row,Style=(Style)Resources["SettingsRow"],HorizontalContentAlignment=HorizontalAlignment.Stretch,Height=72};
             System.Windows.Automation.AutomationProperties.SetName(button,name);
-            string category=name;
-            button.Click+=(s,e)=>SelectSettingsCategory(category);
-            return new Border {Child=button,Background=settingsGroupSurface,CornerRadius=new CornerRadius(16),Margin=new Thickness(0,0,12,12),ClipToBounds=true};
-        }        void SelectSettingsCategory(string name)
-        {
-            if(!settingsSections.ContainsKey(name))return;
-            if(name==settingsCategory&&settingsContent.Content!=null&&!settingsOverviewShown)return;
-            settingsCategory=name;settingsOverviewShown=false;settingsBack.Visibility=Visibility.Visible;
-            var section=settingsSections[name];var panel=section.Content;
-            var oldParent=panel.Parent as Border;if(oldParent!=null)oldParent.Child=null;
-            bool switching=settingsContent.Content!=null&&IsLoaded;
-            settingsContent.Content=null;panel.Margin=new Thickness(0);
-            settingsContent.Content=panel;
-            // Changing tabs in settings moves the same way as changing tabs in the app: the new page fades in and rises a little.
-            if(switching)
+            button.Click+=(s,e)=>SelectSettingsCategory(name);
+            var hover=new SolidColorBrush(Colors.White){Opacity=0};
+            var surface=new Border {Child=button,Background=hover,CornerRadius=new CornerRadius(11),Margin=new Thickness(0,5,0,5)};
+            Action<bool> highlight=on=>
             {
-                var rise=(TranslateTransform)settingsContent.RenderTransform;
-                settingsContent.BeginAnimation(OpacityProperty,Design.Instant?null:PlayerBar.Smooth(new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(240)){EasingFunction=new SineEase{EasingMode=EasingMode.EaseOut}}));if(Design.Instant)settingsContent.Opacity=1;
-                rise.BeginAnimation(TranslateTransform.YProperty,PlayerBar.Smooth(new DoubleAnimation(10,0,TimeSpan.FromMilliseconds(380)){EasingFunction=new PlayerBar.SpringEase(1,.95)}));
+                Design.Animate(hover,Brush.OpacityProperty,hover.Opacity,on?.07:0,120);
+                Design.Animate(arrow,OpacityProperty,arrow.Opacity,on?.95:.38,120);
+            };
+            button.MouseEnter+=(s,e)=>highlight(true);
+            button.MouseLeave+=(s,e)=>highlight(button.IsKeyboardFocusWithin);
+            button.IsKeyboardFocusWithinChanged+=(s,e)=>highlight(button.IsKeyboardFocusWithin||button.IsMouseOver);
+            return new Border {Child=surface,BorderBrush=new SolidColorBrush(Veil(22)),Margin=new Thickness(6,0,6,0)};
+        }
+        void SelectSettingsCategory(string name)
+        {
+            SectionPanel section;
+            if(!settingsSections.TryGetValue(name,out section)||name==settingsCategory&&!settingsOverviewShown)return;
+            settingsCategory=name;settingsOverviewShown=false;settingsBack.Visibility=Visibility.Visible;
+            var panel=section.Content;
+            var oldParent=panel.Parent as Border;
+            if(oldParent!=null)
+            {
+                oldParent.Child=null;
+                panel.Margin=new Thickness(0);
+                if(panel.Children.Count>0&&panel.Children[0] is TextBlock)panel.Children[0].Visibility=Visibility.Collapsed;
             }
             settingsHeading.Text=name;
-            settingsDescription.Text=SettingsBlurb(name);
-            settingsTitleGear.Visibility=Visibility.Collapsed;
-            settingsDescription.Margin=new Thickness(0);
-            if(panel.Children.Count>0&&panel.Children[0] is TextBlock)panel.Children[0].Visibility=Visibility.Collapsed;
-            foreach(var item in settingsCategoryButtons)SetCategoryInk(item.Value,item.Key==name||item.Value.IsMouseOver);
-            MoveSettingsPill(true);
+            settingsDescription.Visibility=Visibility.Visible;settingsDescription.Text=SettingsBlurb(name);
+            settingsDescription.Margin=new Thickness(0,6,0,0);
+            SetSettingsContent(panel,true);
+            if(settingsPill.IsVisible)
+            {
+                foreach(var item in settingsCategoryButtons)SetCategoryInk(item.Value,item.Key==name||item.Value.IsMouseOver);
+                MoveSettingsPill(!preferences.PerformanceMode);
+            }
+        }
+        void SetSettingsContent(FrameworkElement panel,bool animate)
+        {
+            var rise=(TranslateTransform)settingsContent.RenderTransform;
+            double opacity=settingsContent.Opacity,lift=rise.Y;
+            settingsContent.Content=panel;
+            settingsScroll.ScrollToTop();
+            if(!animate||!settingsContent.IsVisible||preferences.PerformanceMode||settingsCard.Opacity<.01)
+            {
+                settingsContent.BeginAnimation(OpacityProperty,null);
+                rise.BeginAnimation(TranslateTransform.YProperty,null);
+                return;
+            }
+            // A second navigation can take over an in-progress fade without hiding the page again.
+            settingsContent.BeginAnimation(OpacityProperty,PlayerBar.Smooth(new DoubleAnimation(opacity<.999?opacity:0,1,TimeSpan.FromMilliseconds(240))
+                {EasingFunction=new SineEase{EasingMode=EasingMode.EaseOut},FillBehavior=FillBehavior.Stop}));
+            rise.BeginAnimation(TranslateTransform.YProperty,PlayerBar.Smooth(new DoubleAnimation(Math.Abs(lift)>.01?lift:10,0,TimeSpan.FromMilliseconds(380))
+                {EasingFunction=new PlayerBar.SpringEase(1,.95),FillBehavior=FillBehavior.Stop}));
         }
         Button SettingsCategoryButton(string name,Func<bool> selected)
         {
@@ -1244,7 +1404,7 @@ namespace Lucent
                     var copy=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
                     copy.Children.Add(label);
                     copy.Children.Add(new TextBlock{Text="Global",FontSize=12,FontWeight=FontWeights.SemiBold,Foreground=Muted,Margin=new Thickness(0,2,0,0)});
-                    var icon=Design.Icon(label.Text.Contains("pause")?"Play":label.Text.Contains("Next")?"Next":label.Text.Contains("Previous")?"Previous":label.Text.Contains("crosshair")?"Crosshair":label.Text.Contains("resolution")?"Resolution":"Keyboard",18);
+                    var icon=Design.Icon(label.Text=="Quick panel"?"QuickPanel":label.Text.Contains("pause")?"Play":label.Text.Contains("Next")?"Next":label.Text.Contains("Previous")?"Previous":label.Text.Contains("crosshair")?"Crosshair":label.Text.Contains("resolution")?"Resolution":"Keyboard",18);
                     icon.Margin=new Thickness(0,0,10,0);
                     DockPanel.SetDock(icon,Dock.Left);
                     row.Children.Add(icon);
@@ -1262,60 +1422,122 @@ namespace Lucent
         void SetSettingsOpen(bool open)
         {
             if(settingsLayer==null||settingsOpen==open)return;
-            settingsOpen=open;int transition=++settingsTransition;HideStatus();UpdateRailSelection();UpdateAmbientColor();
-            if(!open)AimSettingsOrigin();
+            int transition=++settingsTransition;
+            CancelSettingsMotionStart();
+            double from=settingsCard.Opacity;
+            SetSettingsMotion(from);
+            bool firstFrame=settingsLayer.Visibility!=Visibility.Visible;
+            settingsOpen=open;
+            if(!open||firstFrame)EndBackgroundPreview();
+            HideStatus();
+            settingsCard.IsHitTestVisible=open;
             if(open)
             {
-                EndBackgroundPreview();
-                // Settings always opens on the grid of categories (a caller that wants one category selects it right after).
-                ShowSettingsOverview();
-                SizeSettingsPanel();
-                animatedBackground.SetPlaying(false);
-                PositionSettingsGear();
-                settingsRailButton.Opacity=0;
-                root.IsHitTestVisible=false;
-                // Motion is at 0 here unless reopening mid-close, so nothing stale can reach the first frame.
-                settingsBackdropLayer.Visibility=Visibility.Visible;
-                settingsLayer.Visibility=Visibility.Visible;
-                settingsLayer.UpdateLayout();
-                AimSettingsOrigin();
-                settingsCard.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
-            }
-            foreach(var gear in new[]{settingsRailButton,settingsOverlayGear})Design.Animate((UIElement)gear.Content,OpacityProperty,open?.57:.72,open?.72:.57,180);   // Open, the gear is only a little brighter than at rest, not a bright glow.
-            // Behind settings is a blurred copy of the window. While the colors drift that copy changes every frame, so the whole window was blurred again at every
-            // step: the colors rest while settings is open, and the card moves as one picture, so each step only moves pictures.
-            if(!TestMode){flowBackdrop.Hold(true);settingsCard.CacheMode=new BitmapCache(VisualTreeHelper.GetDpi(this).DpiScaleX);}
-            // Building the blur makes the first frame slow. Start
-            // the clock after it is drawn, or the curve would skip ahead to catch up.
-            int frames=0;EventHandler begin=null;
-            begin=(s,e)=>
-            {
-                if(transition!=settingsTransition){CompositionTarget.Rendering-=begin;return;}
-                if(++frames<2)return;CompositionTarget.Rendering-=begin;
-                double from=(double)GetValue(SettingsMotionProperty),to=open?1:0;
-                // A partial reversal takes proportionally less time at the same pace.
-                var length=TimeSpan.FromMilliseconds(Math.Max(90,(open?380:280)*Math.Abs(to-from)));
-                var motion=new DoubleAnimationUsingKeyFrames();
-                motion.KeyFrames.Add(new LinearDoubleKeyFrame(from,KeyTime.FromTimeSpan(TimeSpan.Zero)));
-                motion.KeyFrames.Add(new SplineDoubleKeyFrame(to,KeyTime.FromTimeSpan(length),open?new KeySpline(.2,.9,.25,1):new KeySpline(.4,0,.2,1)));
-                PlayerBar.Smooth(motion);
-                motion.Completed+=(c,d)=>
+                // A fresh opening starts on the overview. A reversed close keeps the current category.
+                if(firstFrame)
                 {
-                    if(transition!=settingsTransition)return;
-                    BeginAnimation(SettingsMotionProperty,null);SetValue(SettingsMotionProperty,to);
-                    settingsCard.CacheMode=null;
-                    if(settingsOpen)return;
-                    if(!TestMode)flowBackdrop.Hold(WindowState==WindowState.Minimized||!IsVisible);
-                    settingsLayer.Visibility=Visibility.Hidden;
-                    settingsBackdropLayer.Visibility=Visibility.Collapsed;
-                    settingsRailButton.Opacity=1;
-                    root.IsHitTestVisible=true;
-                    settingsRailButton.Focus();
-                    ApplyAppearance();
-                };
-                BeginAnimation(SettingsMotionProperty,motion);
+                    keyboardNav=false;
+                    navDelay.Stop();
+                    RevealNavigation(false);
+                    settingsSearch.Clear();
+                    ShowSettingsOverview(false);
+                    SizeSettingsPanel();
+                    // Keep the original gear in the blurred backdrop while the overlay owns input.
+                    root.IsHitTestVisible=false;
+                    settingsBackdropLayer.Visibility=preferences.PerformanceMode?Visibility.Collapsed:Visibility.Visible;
+                    settingsLayer.Visibility=Visibility.Visible;
+                }
+            }
+            else if(settingsCard.IsKeyboardFocusWithin)Keyboard.ClearFocus();
+            if(!TestMode)HoldFlowForShell();
+            UpdateBackgroundPlayback();
+
+            double to=open?1:0;
+            if(preferences.PerformanceMode||!IsVisible||WindowState==WindowState.Minimized||Math.Abs(to-from)<.001)
+            {
+                FinishSettingsMotion(open);
+                if(open&&IsActive)settingsCard.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+                return;
+            }
+            if(settingsCard.CacheMode==null)settingsCard.CacheMode=new BitmapCache(VisualTreeHelper.GetDpi(this).DpiScaleX);
+            Action start=()=>
+            {
+                if(transition!=settingsTransition)return;
+                CancelSettingsMotionStart();
+                AimSettingsOrigin();
+                if(open&&IsActive&&!settingsCard.IsKeyboardFocusWithin)settingsCard.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+                if(transition!=settingsTransition)return;
+                var length=TimeSpan.FromMilliseconds(Math.Max(90,(open?220:170)*Math.Abs(to-from)));
+                var ease=open?new KeySpline(.2,.9,.25,1):new KeySpline(.4,0,.2,1);
+                // One clock keeps all three surfaces in sync without routing every frame through the window.
+                var fade=CreateSettingsClock(from,to,length,ease);
+                fade.Completed+=(s,e)=>{if(transition==settingsTransition)FinishSettingsMotion(open);};
+                settingsCard.ApplyAnimationClock(OpacityProperty,fade);
+                settingsShade.ApplyAnimationClock(OpacityProperty,fade);
+                settingsBackdropLayer.ApplyAnimationClock(OpacityProperty,fade);
+                var scale=(ScaleTransform)settingsCard.RenderTransform;
+                var grow=CreateSettingsClock(SettingsScale(from),SettingsScale(to),length,ease);
+                scale.ApplyAnimationClock(ScaleTransform.ScaleXProperty,grow);
+                scale.ApplyAnimationClock(ScaleTransform.ScaleYProperty,grow);
             };
-            CompositionTarget.Rendering+=begin;
+            if(!firstFrame||settingsCard.IsArrangeValid&&settingsCard.ActualWidth>0){start();return;}
+            // Only a cold opening waits for layout. A timer covers an occluded window that receives no render events.
+            settingsMotionRendering=(s,e)=>start();
+            CompositionTarget.Rendering+=settingsMotionRendering;
+            settingsMotionFallback=new DispatcherTimer(DispatcherPriority.Background){Interval=TimeSpan.FromMilliseconds(40)};
+            settingsMotionFallback.Tick+=(s,e)=>start();
+            settingsMotionFallback.Start();
+        }
+        static AnimationClock CreateSettingsClock(double from,double to,TimeSpan length,KeySpline ease)
+        {
+            var motion=new DoubleAnimationUsingKeyFrames();
+            motion.KeyFrames.Add(new LinearDoubleKeyFrame(from,KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            motion.KeyFrames.Add(new SplineDoubleKeyFrame(to,KeyTime.FromTimeSpan(length),ease));
+            PlayerBar.Smooth(motion);
+            motion.Freeze();
+            return motion.CreateClock();
+        }
+        static double SettingsScale(double progress){return .92+.08*progress;}
+        void SetSettingsMotion(double progress)
+        {
+            // Write the base values before removing the clocks so an interrupted transition stays put.
+            var scale=(ScaleTransform)settingsCard.RenderTransform;
+            settingsCard.Opacity=settingsShade.Opacity=settingsBackdropLayer.Opacity=progress;
+            scale.ScaleX=scale.ScaleY=SettingsScale(progress);
+            settingsCard.ApplyAnimationClock(OpacityProperty,null);
+            settingsShade.ApplyAnimationClock(OpacityProperty,null);
+            settingsBackdropLayer.ApplyAnimationClock(OpacityProperty,null);
+            scale.ApplyAnimationClock(ScaleTransform.ScaleXProperty,null);
+            scale.ApplyAnimationClock(ScaleTransform.ScaleYProperty,null);
+        }
+        void CancelSettingsMotionStart()
+        {
+            if(settingsMotionRendering!=null){CompositionTarget.Rendering-=settingsMotionRendering;settingsMotionRendering=null;}
+            if(settingsMotionFallback!=null){settingsMotionFallback.Stop();settingsMotionFallback=null;}
+        }
+        void SettleSettingsWhenHidden()
+        {
+            if(settingsLayer==null||settingsLayer.Visibility!=Visibility.Visible||IsVisible&&WindowState!=WindowState.Minimized)return;
+            settingsTransition++;
+            CancelSettingsMotionStart();
+            FinishSettingsMotion(settingsOpen);
+        }
+        void FinishSettingsMotion(bool open)
+        {
+            SetSettingsMotion(open?1:0);
+            settingsCard.CacheMode=null;
+            if(open)return;
+            settingsLayer.Visibility=Visibility.Hidden;
+            settingsBackdropLayer.Visibility=Visibility.Collapsed;
+            root.IsHitTestVisible=true;
+            if(IsActive&&navOpen)settingsRailButton.Focus();
+            if(!TestMode)HoldFlowForShell();
+            UpdateBackgroundPlayback();
+        }
+        bool SettingsShowing {get{return settingsOpen||settingsLayer!=null&&settingsLayer.Visibility==Visibility.Visible;}}
+        void HoldFlowForShell()
+        {
+            flowBackdrop.Hold(movingWindow||WindowState==WindowState.Minimized||!IsVisible||(!TestMode&&SettingsShowing));
         }
     }
 }

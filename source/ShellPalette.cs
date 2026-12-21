@@ -47,16 +47,15 @@ namespace Lucent
             plain("Neutral colors","Vibrance 100%, no red filter, no dim","Color",new[]{"reset","normal","default","colors","colours"},a=>{slide("Vibrance",100);slide("Red Filter",0);slide("Screen Dim",0);});
             toggle("Crosshair","Switch the crosshair on or off","Crosshair",new[]{"aim","dot","reticle"},()=>crosshair!=null,ToggleCrosshair);
             toggle("Night Vision","See into dark corners","Visual tools",new[]{"shadows","dark","gamma","boost"},()=>current.DarkEnabled,ToggleDarkBoost);
-            number("Night Vision strength","How strong Night Vision is, 0–100","Visual tools",new[]{"shadows","gamma"},0,100,"",v=>{if(!current.DarkEnabled&&preferences.RiskAccepted)ToggleDarkBoost();slide("Strength",v);});
-            if(SunsetIsSetting)toggle("Vice Sunset theme","The Vice logo and icon, and the sunset while nothing plays","Color",new[]{"gta","vice","theme","sunset","colors"},()=>SunsetWanted,()=>SetSunsetWanted(!SunsetWanted));
-            toggle("Zoom","Zoom in on the middle of the screen","Search",new[]{"magnify","scope","sniper"},()=>zoomed,ToggleZoom);
+            number("Night Vision strength","How strong Night Vision is, 0–100","Visual tools",new[]{"shadows","gamma"},0,100,"",v=>{if(!current.DarkEnabled)ToggleDarkBoost();slide("Strength",v);});
+            toggle("Zoom","Enable the zoom shortcut","Search",new[]{"magnify","scope","sniper"},()=>preferences.ZoomShortcutEnabled,()=>SetZoomShortcutEnabled(!preferences.ZoomShortcutEnabled));
             plain("Switch resolution","Swap between your two resolutions","Swap",new[]{"display","stretched","res"},a=>{TogglePair();UpdateHome();});
             if(stretcher!=null)plain("Stop window stretch","Put the stretched window back as it was","Monitor",new[]{"stretch","stretched","normal","native","restore","window"},a=>StopStretch(null,true));
             plain("Desktop settings","Go back to your own settings (no profile)","Profiles",new[]{"profile","default"},a=>LoadLook(preferences.Desktop,"Desktop"));
             foreach(var profile in preferences.Profiles.ToList())
             {
                 var chosen=profile;
-                plain(chosen.Name+" profile","Use the "+chosen.Name+" profile","Profiles",new[]{"profile","game"},a=>LoadLook(chosen.Look,chosen.Name));
+                plain(chosen.Name+" profile","Use the "+chosen.Name+" profile","Profiles",new[]{"profile","game"},a=>LoadLook(chosen.ResolveLook(current.Saturation),chosen.Name));
             }
             plain("Play / pause","Play or pause the music","Play",new[]{"music","song","resume","stop"},a=>SendMedia(0xB3));
             plain("Next song","Skip to the next song","Next",new[]{"music","skip","track"},a=>SendMedia(0xB0));
@@ -65,8 +64,8 @@ namespace Lucent
             plain("Mini player","Open the mini player","OpenPlayer",new[]{"music","small","window"},a=>MediaPopup());
             plain("Lyrics in full screen","Lyrics only, over the whole screen","Fullscreen",new[]{"lyrics","words","karaoke","music"},a=>FullscreenLyrics.Toggle(this));
             plain("Clean RAM","Free memory now","Game Boost",new[]{"memory","boost","ram","free"},a=>{ShowPage("Game Boost");if(cleanRamButton!=null&&cleanRamButton.IsEnabled)cleanRamButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));});
-            plain("Quick panel","The small panel for use over a game","Settings",new[]{"overlay","panel"},a=>ToggleQuickPanel());
-            foreach(string key in new[]{"Home","Video","Resolution","Crosshair","Profiles","Visual tools","Game Boost"})
+            plain("Quick panel","The small panel for use over a game","QuickPanel",new[]{"overlay","panel"},a=>ToggleQuickPanel());
+            foreach(string key in new[]{"Home","Profiles","Video","Resolution","Crosshair","Visual tools","Game Boost"})
             {
                 string page=key,shown=TabTitle(key);
                 plain(shown,"Go to "+shown,key=="Video"?"Color":key=="Resolution"?"Monitor":key,new[]{"page","tab","go",key.ToLowerInvariant()},a=>ShowPage(page));
@@ -119,7 +118,6 @@ namespace Lucent
             stack.Children.Add(paletteRows);
             var card=new Grid();
             card.Children.Add(new Border {Background=new SolidColorBrush(Color.FromArgb(244,18,18,22)),CornerRadius=new CornerRadius(16)});
-            card.Children.Add(Design.GlassEdge(16));
             card.Children.Add(stack);
             paletteCard=new Border {Width=580,HorizontalAlignment=HorizontalAlignment.Center,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(0,90,0,0),Child=card,RenderTransform=new TranslateTransform(),
                 Effect=new System.Windows.Media.Effects.DropShadowEffect {BlurRadius=40,ShadowDepth=10,Opacity=.55,Color=Colors.Black}};

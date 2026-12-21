@@ -1,10 +1,3 @@
 @echo off
-setlocal
-set "FRAME=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319"
-"%FRAME%\csc.exe" /nologo /target:exe /platform:x64 /out:..\release\lucent.tests.exe /r:..\release\Lucent.exe /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Xaml.dll /r:"%FRAME%\WPF\WindowsBase.dll" /r:"%FRAME%\WPF\PresentationCore.dll" /r:"%FRAME%\WPF\PresentationFramework.dll" ..\tests\ModernUiTests.cs
-if errorlevel 1 exit /b 1
-pushd ..\release
-.\lucent.tests.exe
-set "RESULT=%ERRORLEVEL%"
-popd
-exit /b %RESULT%
+call "%~dp0..\tests\test-ui.cmd" %*
+exit /b %ERRORLEVEL%

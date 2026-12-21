@@ -19,7 +19,6 @@ namespace Lucent
         readonly List<Action> crosshairViews=new List<Action>(),crosshairSync=new List<Action>();
         bool crosshairSyncing;
         Image crosshairPreview;
-        TextBlock crosshairInfo;
         WrapPanel savedCrosshairs;
         readonly List<KeyValuePair<Border,string>> savedTiles=new List<KeyValuePair<Border,string>>();
         CrosshairSettings CrosshairLook {get{return preferences.Crosshair;}}
@@ -30,19 +29,13 @@ namespace Lucent
             // Building the controls reads values back into them; none of that is a change by the user.
             crosshairSyncing=true;
             var page=new StackPanel {Margin=new Thickness(0,16,0,5)};
-            var heading=Text("Crosshair",32,true);heading.Margin=new Thickness(0,0,0,22);
-            page.Children.Add(Compactable(heading,heading));
-            // The preview and the saved crosshairs stay on the left; the folders that shape it, and the share codes, sit beside them.
-            // On a narrow window everything stacks into one column.
-            var left=new StackPanel();
-            left.Children.Add(CrosshairPreviewCard());
-            left.Children.Add(CrosshairGalleryCard());
-            left.Children.Add(CrosshairLibrary());
-            var right=new StackPanel();
-            right.Children.Add(CrosshairShapeCard());
-            right.Children.Add(CrosshairLookCard());
-            right.Children.Add(CrosshairCodes());
-            page.Children.Add(ResponsiveColumns(left,right,.8));
+            var preview=new StackPanel();
+            preview.Children.Add(CrosshairPreviewCard());
+            preview.Children.Add(CrosshairPresetsCard());
+            var editor=ToolSections(
+                new[]{"Shape","Appearance","Saved","Codes"},
+                new[]{CrosshairShapeCard(),CrosshairLookCard(),CrosshairLibrary(),CrosshairCodes()});
+            page.Children.Add(ResponsiveColumns(preview,editor));
             crosshairSyncing=false;
             RefreshCrosshairViews();
             return page;
@@ -64,31 +57,53 @@ namespace Lucent
             try{foreach(var sync in crosshairSync.ToArray())sync();}
             finally{crosshairSyncing=false;}
         }
-        // Just the crosshair on a plain dark stage, and the button that puts it on the screen.
+        CheckBox crosshairSwitch;
         FrameworkElement CrosshairPreviewCard()
         {
-            var card=Section("Preview","");
-            var stage=new Border {Height=150,CornerRadius=new CornerRadius(12),Margin=new Thickness(0,8,0,12),ClipToBounds=true,Background=new SolidColorBrush(Color.FromRgb(22,22,24))};
-            crosshairPreview=PixelPicture();
-            stage.Child=crosshairPreview;
-            card.Children.Add(stage);
-            crosshairButton=Action(crosshair==null?"Turn crosshair on":"Turn crosshair off",ToggleCrosshair);
-            card.Children.Add(crosshairButton);
-            card.Children.Add(CrosshairMonitorChoices());
-            crosshairViews.Add(()=>
-            {
-                var spec=CrosshairLook;
-                int side=CrosshairRenderer.Extent(spec)*2+1,zoom=Math.Max(1,Math.Min(4,110/side));
-                crosshairPreview.Source=RenderCrosshairPreview(spec,side);
-                crosshairPreview.Width=crosshairPreview.Height=side*zoom;
+            var card=new StackPanel();
+            crosshairSwitch=Toggle("Crosshair",crosshair!=null,on=>{
+                if(on!=(crosshair!=null))ToggleCrosshair();
+                crosshairSwitch.IsChecked=crosshair!=null;
             });
-            return card;
+            crosshairSwitch.ContentTemplate=VisionTitle("Crosshair");
+            crosshairSwitch.Margin=new Thickness(0,0,0,14);
+            card.Children.Add(crosshairSwitch);
+            var stage=new Grid {Height=232,Background=new SolidColorBrush(Color.FromRgb(22,22,24)),ClipToBounds=true};
+            stage.SizeChanged+=(s,e)=>stage.Clip=new RectangleGeometry(new Rect(stage.RenderSize),14,14);
+            crosshairPreview=PixelPicture();
+            stage.Children.Add(crosshairPreview);
+            bool original=false;
+            Button size=null;
+            Action fit=()=>{
+                var spec=CrosshairLook;
+                int side=crosshairPreview.Source==null?1:((BitmapSource)crosshairPreview.Source).PixelWidth;
+                int zoom=original?1:Math.Max(1,Math.Min(4,132/side));
+                double pixels=Math.Min(176,side*zoom);
+                crosshairPreview.Width=crosshairPreview.Height=pixels;
+                crosshairPreview.Opacity=spec.Opacity/100d;
+                double travel=(stage.Height-pixels)/2;
+                crosshairPreview.RenderTransform=new TranslateTransform(spec.OffsetX,Math.Max(-travel,Math.Min(travel,spec.OffsetY)));
+                size.Content=pixels<side?"Fit":zoom+"\u00d7";
+                size.Visibility=side<=66?Visibility.Visible:Visibility.Collapsed;
+            };
+            size=Action("",()=>{original=!original;fit();});
+            size.HorizontalAlignment=HorizontalAlignment.Right;size.VerticalAlignment=VerticalAlignment.Bottom;
+            size.Background=new SolidColorBrush(Color.FromArgb(180,10,10,14));
+            size.Margin=new Thickness(12);size.Padding=new Thickness(10,0,10,0);size.Height=30;size.MinHeight=0;
+            size.FontSize=13;Design.SetStill(size,true);
+            System.Windows.Automation.AutomationProperties.SetName(size,"Toggle preview magnification");
+            stage.Children.Add(size);card.Children.Add(stage);
+            card.Children.Add(CrosshairMonitorChoices());
+            crosshairViews.Add(()=>{
+                var spec=CrosshairLook;
+                crosshairPreview.Source=RenderCrosshairPreview(spec,CrosshairRenderer.Extent(spec)*2+1);
+                fit();
+            });
+            return CrosshairPanel(card);
         }
-        // A card that opens and closes like the Outline one, with its own arrow.
-        FrameworkElement Folder(string title,FrameworkElement body,bool open)
+        FrameworkElement CrosshairPanel(FrameworkElement body)
         {
-            var folder=new Expander {Header=title,Content=body,IsExpanded=open,Foreground=Brushes.White,FontSize=14,Style=(Style)Resources["FolderExpander"],Tag="Folder"};
-            return new Border {Background=cardSurface,CornerRadius=new CornerRadius(16),Margin=new Thickness(0,0,0,14),Child=Design.Glass(folder,16),Tag=title};
+            return SettingsSurface(body,20);
         }
         Image PixelPicture()
         {
@@ -121,14 +136,19 @@ namespace Lucent
         // The side of the dark box around a picture: about this size, a pixel more where needed so the room on each side is a whole number of pixels.
         static double EvenSide(double about,double picture){return ((int)Math.Round(about-picture))%2==0?about:about+1;}
         // Ready-made looks to try with one click, and a picture (PNG) of your own as the crosshair.
-        readonly List<KeyValuePair<Border,string>> galleryTiles=new List<KeyValuePair<Border,string>>();
-        FrameworkElement CrosshairGalleryCard()
+        readonly List<KeyValuePair<Border,string>> presetTiles=new List<KeyValuePair<Border,string>>();
+        FrameworkElement CrosshairPresetsCard()
         {
-            galleryTiles.Clear();
+            presetTiles.Clear();
             var card=new StackPanel();
-            var hint=Text("Crosshairs the pros use. Click one to try it.",13);hint.Foreground=Muted;card.Children.Add(hint);
+            var heading=new DockPanel();
+            var import=Action("Import PNG",ImportCrosshairPicture);
+            import.Height=34;import.MinHeight=0;import.Padding=new Thickness(12,0,12,0);import.Margin=new Thickness(0);import.FontSize=13;
+            DockPanel.SetDock(import,Dock.Right);heading.Children.Add(import);
+            var title=Text("Presets",20,true);title.Margin=new Thickness(0);title.VerticalAlignment=VerticalAlignment.Center;
+            heading.Children.Add(title);card.Children.Add(heading);
             // Even columns that fill the card: all six in a row when they fit, otherwise three or two to a row, so none is left alone at the end.
-            var tiles=new System.Windows.Controls.Primitives.UniformGrid {Margin=new Thickness(-3,8,-3,4),Columns=6};
+            var tiles=new System.Windows.Controls.Primitives.UniformGrid {Margin=new Thickness(-3,8,-3,-6),Columns=6};
             tiles.SizeChanged+=(s,e)=>{int count=Math.Max(1,tiles.Children.Count);int fit=Math.Max(1,(int)(e.NewSize.Width/78));int columns=fit>=count?count:fit>=3?3:2;if(tiles.Columns!=columns)tiles.Columns=columns;};
             foreach(var style in CrosshairGallery.Looks)
             {
@@ -149,13 +169,12 @@ namespace Lucent
                 pick.HorizontalAlignment=HorizontalAlignment.Stretch;pick.HorizontalContentAlignment=HorizontalAlignment.Center;content.HorizontalAlignment=HorizontalAlignment.Center;
                 pick.Tag=look.Name;System.Windows.Automation.AutomationProperties.SetName(pick,"Try "+look.Name);
                 var tile=new Border {Margin=new Thickness(3,0,3,6),CornerRadius=new CornerRadius(10),Background=optionSurface,Child=pick};
-                galleryTiles.Add(new KeyValuePair<Border,string>(tile,look.Name));
+                presetTiles.Add(new KeyValuePair<Border,string>(tile,look.Name));
                 tiles.Children.Add(tile);
             }
             card.Children.Add(tiles);
             // A picture of your own: a PNG becomes the crosshair, drawn pixel for pixel at the size you pick.
             var pictureRow=new WrapPanel {Margin=new Thickness(0,6,0,0)};
-            pictureRow.Children.Add(Action("Use a picture (PNG)…",ImportCrosshairPicture));
             // The picture's overall size, any step from a quarter to four times its own pixels.
             var sizes=CrosshairSlider("Size",25,400,()=>CrosshairLook.ImageScale,v=>CrosshairLook.ImageScale=v,"%");
             var remove=Action("Remove picture",()=>{CrosshairLook.Image="";CrosshairLook.Name="Custom";CrosshairChanged(false);SetStatus("Back to the drawn crosshair");});
@@ -166,10 +185,10 @@ namespace Lucent
             crosshairViews.Add(()=>
             {
                 bool hasPicture=CrosshairLook.HasImage;
-                foreach(var tile in galleryTiles)tile.Key.Background=!hasPicture&&tile.Value==CrosshairLook.Name?selectionSurface:optionSurface;
-                remove.Visibility=sizes.Visibility=sizeLabel.Visibility=hasPicture?Visibility.Visible:Visibility.Collapsed;
+                foreach(var tile in presetTiles)tile.Key.Background=!hasPicture&&tile.Value==CrosshairLook.Name?selectionSurface:optionSurface;
+                pictureRow.Visibility=remove.Visibility=sizes.Visibility=sizeLabel.Visibility=hasPicture?Visibility.Visible:Visibility.Collapsed;
             });
-            return Folder("Try a style",card,true);
+            var presets=CrosshairPanel(card);presets.Margin=new Thickness(0,14,0,0);return presets;
         }
         void ImportCrosshairPicture()
         {
@@ -197,6 +216,7 @@ namespace Lucent
         FrameworkElement CrosshairLibrary()
         {
             var card=new StackPanel();
+            card.Children.Add(Text("Saved crosshairs",20,true));
             var save=new DockPanel {Margin=new Thickness(0,6,0,6)};
             var nameBox=new TextBox {MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center,Margin=new Thickness(0,4,10,4),MaxLength=24,ToolTip="Name this look"};
             System.Windows.Automation.AutomationProperties.SetName(nameBox,"Crosshair name");
@@ -231,16 +251,17 @@ namespace Lucent
             {
                 foreach(var tile in savedTiles)tile.Key.Background=tile.Value==CrosshairLook.Name?selectionSurface:optionSurface;
             });
-            return Folder("Your crosshairs",card,false);
+            return CrosshairPanel(card);
         }
         // Copying and pasting a crosshair as a short code, at the bottom of the page.
         FrameworkElement CrosshairCodes()
         {
             var card=new StackPanel();
-            var hint=Text("Share a look as a short code, or paste a friend's.",13);
+            card.Children.Add(Text("Share a crosshair",20,true));
+            var hint=Text("Copy your code or paste one to import it.",13);
             hint.Foreground=Muted;
             card.Children.Add(hint);
-            var share=new DockPanel {Margin=new Thickness(0,8,0,0)};
+            var share=new UniformGrid {Rows=1,Margin=new Thickness(0,8,-7,0)};
             var codeBox=new TextBox {MinHeight=36,VerticalContentAlignment=VerticalAlignment.Center,Margin=new Thickness(0,4,10,4),ToolTip="Paste a crosshair code here, or copy yours"};
             System.Windows.Automation.AutomationProperties.SetName(codeBox,"Crosshair code");
             var copyButton=Action("Copy my code",()=>
@@ -262,15 +283,15 @@ namespace Lucent
                 CrosshairChanged(false);
                 SetStatus("Imported "+imported.Name);
             });
-            DockPanel.SetDock(copyButton,Dock.Left);
-            DockPanel.SetDock(importButton,Dock.Right);
-            copyButton.Margin=new Thickness(0,4,10,4);
+            copyButton.HorizontalAlignment=importButton.HorizontalAlignment=HorizontalAlignment.Stretch;
+            copyButton.HorizontalContentAlignment=importButton.HorizontalContentAlignment=HorizontalAlignment.Center;
+            codeBox.Margin=new Thickness(0,12,0,0);card.Children.Add(codeBox);
             share.Children.Add(copyButton);
             share.Children.Add(importButton);
-            share.Children.Add(codeBox);
             card.Children.Add(share);
-            return Folder("Crosshair codes",card,false);
-        }        void RebuildSavedCrosshairs()
+            return CrosshairPanel(card);
+        }
+        void RebuildSavedCrosshairs()
         {
             savedCrosshairs.Children.Clear();savedTiles.Clear();
             if(preferences.SavedCrosshairs.Count==0)
@@ -313,7 +334,7 @@ namespace Lucent
         // One setting as a labeled slider that follows the look and changes it.
         FrameworkElement CrosshairSlider(string label,int min,int max,Func<int> get,Action<int> set,string suffix)
         {
-            var row=new Grid {Margin=new Thickness(0,1,0,1)};
+            var row=new Grid {Margin=new Thickness(0,4,0,4)};
             row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(104)});
             row.ColumnDefinitions.Add(new ColumnDefinition());
             row.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(54)});
@@ -346,9 +367,9 @@ namespace Lucent
         Button ArmChip(string label,Func<bool> get,Action<bool> set)
         {
             var chip=Action("",()=>{set(!get());CrosshairChanged(true);});
-            chip.Padding=new Thickness(12,8,12,8);chip.FontSize=12;chip.Margin=new Thickness(0,0,6,6);
+            SetupVisionOption(chip,label,get());
             System.Windows.Automation.AutomationProperties.SetName(chip,label+" arm");
-            Action paint=()=>{chip.Content=(get()?"✓  ":"")+label;chip.Background=get()?selectionSurface:optionSurface;};
+            Action paint=()=>StyleVisionChoice(chip,get());
             chip.Click+=(s,e)=>paint();
             crosshairSync.Add(paint);
             paint();
@@ -389,17 +410,71 @@ namespace Lucent
             crosshairSync.Add(paint);paint();
             return chip;
         }
+        readonly List<Action> fillEditorSync=new List<Action>();
+        Button QuickColorButton()
+        {
+            var label=Text("",13,true);label.Margin=new Thickness(0);label.VerticalAlignment=VerticalAlignment.Center;
+            var swatch=new Border {Width=14,Height=14,CornerRadius=new CornerRadius(7),Margin=new Thickness(0,0,8,0)};
+            var arrow=new System.Windows.Shapes.Path {Data=Geometry.Parse("M1,1 L6,6 11,1"),Width=12,Height=7,
+                Stroke=Brushes.White,StrokeThickness=1.6,StrokeLineJoin=PenLineJoin.Round,StrokeStartLineCap=PenLineCap.Round,
+                StrokeEndLineCap=PenLineCap.Round,Margin=new Thickness(10,0,0,0),VerticalAlignment=VerticalAlignment.Center,
+                RenderTransformOrigin=new Point(.5,.5)};
+            var row=new StackPanel {Orientation=Orientation.Horizontal};
+            row.Children.Add(swatch);row.Children.Add(label);row.Children.Add(arrow);
+            var menu=new Popup {Placement=PlacementMode.Custom,CustomPopupPlacementCallback=CenteredBelow,
+                StaysOpen=false,AllowsTransparency=true};
+            var anchor=Action("",()=>menu.IsOpen=!menu.IsOpen);
+            anchor.Content=row;anchor.Height=34;anchor.MinHeight=0;anchor.Margin=new Thickness(0);
+            anchor.Padding=new Thickness(12,0,12,0);anchor.Cursor=Cursors.Hand;anchor.Background=optionSurface;
+            anchor.HorizontalContentAlignment=HorizontalAlignment.Center;anchor.VerticalContentAlignment=VerticalAlignment.Center;
+            System.Windows.Automation.AutomationProperties.SetName(anchor,"Edit crosshair color");
+            menu.PlacementTarget=anchor;anchor.Tag=menu;
+            var pane=new StackPanel {Width=440};
+            var header=new DockPanel {Margin=new Thickness(0,0,0,10)};
+            var close=Action("",()=>{menu.IsOpen=false;anchor.Focus();});
+            close.Content=Design.ChromeIcon("Close",14);close.Width=close.Height=28;close.MinHeight=close.MinWidth=0;
+            close.Padding=close.Margin=new Thickness(0);close.Background=Brushes.Transparent;
+            close.HorizontalContentAlignment=HorizontalAlignment.Center;close.VerticalContentAlignment=VerticalAlignment.Center;
+            System.Windows.Automation.AutomationProperties.SetName(close,"Close color picker");
+            DockPanel.SetDock(close,Dock.Right);header.Children.Add(close);
+            var title=Text("Crosshair color",17,true);title.Margin=new Thickness(0);title.VerticalAlignment=VerticalAlignment.Center;
+            header.Children.Add(title);pane.Children.Add(header);
+            var sync=new List<Action>();
+            pane.Children.Add(BuildColorEditor(()=>ParseColor(CrosshairLook.FillColor,Colors.White),
+                value=>CrosshairLook.FillColor=CrosshairColors.Format(ToDrawing(value)),
+                ()=>{foreach(var update in fillEditorSync)update();CrosshairChanged(true);},sync));
+            menu.Child=new Border {CornerRadius=new CornerRadius(15),Background=new SolidColorBrush(Color.FromRgb(26,26,29)),
+                Padding=new Thickness(16),Child=pane};
+            KeyboardNavigation.SetTabNavigation(pane,KeyboardNavigationMode.Cycle);
+            pane.PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Escape){menu.IsOpen=false;anchor.Focus();e.Handled=true;}};
+            menu.Opened+=(s,e)=>{
+                foreach(var update in sync)update();
+                arrow.RenderTransform=new ScaleTransform(1,-1);anchor.Background=selectionSurface;close.Focus();
+            };
+            menu.Closed+=(s,e)=>{arrow.RenderTransform=Transform.Identity;anchor.Background=optionSurface;};
+            anchor.IsVisibleChanged+=(s,e)=>{if(!anchor.IsVisible)menu.IsOpen=false;};
+            crosshairViews.Add(()=>{
+                if(label.Text==CrosshairLook.FillColor)return;
+                label.Text=CrosshairLook.FillColor;swatch.Background=new SolidColorBrush(ParseColor(label.Text,Colors.White));
+            });
+            return anchor;
+        }
+
         FrameworkElement CrosshairShapeCard()
         {
             var card=new StackPanel();
-            var arms=new WrapPanel {Margin=new Thickness(0,6,0,4)};
+            var heading=new DockPanel {Margin=new Thickness(0,0,0,14)};
+            var link=CrosshairLinkChip();link.Margin=new Thickness(0);DockPanel.SetDock(link,Dock.Right);heading.Children.Add(link);
+            var title=Text("Arms",20,true);title.Margin=new Thickness(0);title.VerticalAlignment=VerticalAlignment.Center;
+            heading.Children.Add(title);card.Children.Add(heading);
+            var arms=new UniformGrid {Rows=1,Margin=new Thickness(0,0,-6,12)};
             arms.Children.Add(ArmChip("Top",()=>CrosshairLook.Top,v=>CrosshairLook.Top=v));
             arms.Children.Add(ArmChip("Right",()=>CrosshairLook.Right,v=>CrosshairLook.Right=v));
             arms.Children.Add(ArmChip("Bottom",()=>CrosshairLook.Bottom,v=>CrosshairLook.Bottom=v));
             arms.Children.Add(ArmChip("Left",()=>CrosshairLook.Left,v=>CrosshairLook.Left=v));
             card.Children.Add(arms);
             // The link: on, one length and gap for all four arms; off, the left and right arms (X) and the top and bottom arms (Y) each have their own.
-            card.Children.Add(CrosshairLinkChip());
+
             var lengthX=CrosshairSlider("Arm length",0,40,()=>CrosshairLook.Length,v=>CrosshairLook.Length=v,"");
             var lengthY=CrosshairSlider("Length Y",0,40,()=>CrosshairLook.LengthY,v=>CrosshairLook.LengthY=v,"");
             var gapX=CrosshairSlider("Gap",0,30,()=>CrosshairLook.Gap,v=>CrosshairLook.Gap=v,"");
@@ -415,21 +490,58 @@ namespace Lucent
             };
             crosshairSync.Add(showAxes);showAxes();
             card.Children.Add(CrosshairSlider("Turn",0,45,()=>CrosshairLook.Rotation,v=>CrosshairLook.Rotation=v,"°"));
-            card.Children.Add(CrosshairToggle("Center dot",()=>CrosshairLook.Dot,v=>CrosshairLook.Dot=v));
-            card.Children.Add(CrosshairSlider("Dot size",1,12,()=>CrosshairLook.DotSize,v=>CrosshairLook.DotSize=v,""));
-            card.Children.Add(CrosshairToggle("Square dot",()=>CrosshairLook.SquareDot,v=>CrosshairLook.SquareDot=v));
-            return Folder("Shape",card,true);
+            var dot=CrosshairToggle("Center dot",()=>CrosshairLook.Dot,v=>CrosshairLook.Dot=v);
+            dot.ContentTemplate=VisionTitle("Center dot",17);dot.Margin=new Thickness(0,16,0,6);
+            card.Children.Add(dot);
+            var details=new StackPanel();
+            details.Children.Add(CrosshairSlider("Dot size",1,12,()=>CrosshairLook.DotSize,v=>CrosshairLook.DotSize=v,""));
+            details.Children.Add(CrosshairToggle("Square dot",()=>CrosshairLook.SquareDot,v=>CrosshairLook.SquareDot=v));
+            card.Children.Add(details);
+            Action showDot=()=>details.Visibility=CrosshairLook.Dot?Visibility.Visible:Visibility.Collapsed;
+            dot.Click+=(s,e)=>showDot();crosshairSync.Add(showDot);showDot();
+            var palette=new StackPanel {Margin=new Thickness(0,12,0,0)};
+            var line=new DockPanel();
+            var hex=QuickColorButton();
+            DockPanel.SetDock(hex,Dock.Right);line.Children.Add(hex);var quickTitle=Text("Quick colors",17,true);quickTitle.Margin=new Thickness(0);quickTitle.VerticalAlignment=VerticalAlignment.Center;line.Children.Add(quickTitle);
+            palette.Children.Add(line);
+            var colors=new UniformGrid {Rows=1,Margin=new Thickness(-4,8,-4,0)};
+            string[] names={"White","Cyan","Green","Yellow","Orange","Red","Pink","Purple"};
+            string[] values={"#FFFFFF","#00FFFF","#00FF00","#FFFF00","#FF902E","#FF364A","#FF59C7","#AF86FF"};
+            var rings=new List<Border>();
+            for(int i=0;i<values.Length;i++)
+            {
+                string value=values[i];
+                var pick=Action("",()=>{
+                    CrosshairLook.FillColor=value;SyncCrosshairControls();CrosshairChanged(true);
+                });
+                var fill=new Border {Width=24,Height=24,CornerRadius=new CornerRadius(12),Background=new SolidColorBrush(ParseColor(value,Colors.White))};
+                var ring=new Border {Width=34,Height=34,CornerRadius=new CornerRadius(17),BorderThickness=new Thickness(2),Child=fill};
+                rings.Add(ring);pick.Content=ring;pick.Style=(Style)Resources["PlainAction"];pick.Margin=pick.Padding=new Thickness(0);
+                pick.HorizontalAlignment=HorizontalAlignment.Stretch;pick.HorizontalContentAlignment=HorizontalAlignment.Center;
+                System.Windows.Automation.AutomationProperties.SetName(pick,names[i]+" fill");
+                colors.Children.Add(pick);
+            }
+            palette.Children.Add(colors);card.Children.Add(palette);
+            crosshairViews.Add(()=>{
+                palette.Visibility=CrosshairLook.HasImage?Visibility.Collapsed:Visibility.Visible;
+                for(int i=0;i<rings.Count;i++)
+                    rings[i].BorderBrush=string.Equals(values[i],CrosshairLook.FillColor,StringComparison.OrdinalIgnoreCase)?Brushes.White:Brushes.Transparent;
+            });
+            return CrosshairPanel(card);
         }
         FrameworkElement CrosshairLookCard()
         {
             var card=new StackPanel();
+            card.Children.Add(Text("Position and visibility",20,true));
             card.Children.Add(CrosshairSlider("Opacity",20,100,()=>CrosshairLook.Opacity,v=>CrosshairLook.Opacity=v,"%"));
             card.Children.Add(CrosshairSlider("Offset X",-80,80,()=>CrosshairLook.OffsetX,v=>CrosshairLook.OffsetX=v,""));
             card.Children.Add(CrosshairSlider("Offset Y",-80,80,()=>CrosshairLook.OffsetY,v=>CrosshairLook.OffsetY=v,""));
-            var color=Text("Color",15,true);
+            var color=Text("Color",17,true);
             color.Margin=new Thickness(0,14,0,4);
             card.Children.Add(color);
-            card.Children.Add(BuildColorEditor(()=>ParseColor(CrosshairLook.FillColor,Colors.White),value=>CrosshairLook.FillColor=CrosshairColors.Format(ToDrawing(value)),()=>CrosshairChanged(true),crosshairSync));
+            fillEditorSync.Clear();
+            card.Children.Add(BuildColorEditor(()=>ParseColor(CrosshairLook.FillColor,Colors.White),value=>CrosshairLook.FillColor=CrosshairColors.Format(ToDrawing(value)),()=>CrosshairChanged(true),fillEditorSync));
+            crosshairSync.AddRange(fillEditorSync);
             var outlineBody=new StackPanel {Margin=new Thickness(0,12,0,0)};
             var outlineEditor=BuildColorEditor(()=>ParseColor(CrosshairLook.OutlineColor,Colors.Black),value=>CrosshairLook.OutlineColor=CrosshairColors.Format(ToDrawing(value)),()=>CrosshairChanged(true),crosshairSync);
             var outlineToggle=Toggle("Show outline",CrosshairLook.Outline,value=>
@@ -444,7 +556,7 @@ namespace Lucent
             outlineBody.Children.Add(CrosshairSlider("Outline width",1,3,()=>CrosshairLook.OutlineThickness,v=>CrosshairLook.OutlineThickness=v,""));
             outlineBody.Children.Add(outlineEditor);
             card.Children.Add(new Expander {Header="Outline",Content=outlineBody,Margin=new Thickness(0,16,0,4),Foreground=Brushes.White,FontSize=16,Style=(Style)Resources["InlineExpander"]});
-            return Folder("Appearance",card,false);
+            return CrosshairPanel(card);
         }
 
         FrameworkElement BuildColorEditor(Func<Color> getColor,Action<Color> setColor,Action changed,List<Action> sync=null)
@@ -474,7 +586,8 @@ namespace Lucent
             Action<Color,bool> applyColor=(color,fromField)=>
             {
                 syncing=true;
-                setColor(color);
+                bool modified=getColor()!=color;
+                if(modified)setColor(color);
                 boxes[0].Text=color.R.ToString();
                 boxes[1].Text=color.G.ToString();
                 boxes[2].Text=color.B.ToString();
@@ -482,7 +595,7 @@ namespace Lucent
                 foreach(var box in boxes)box.BorderBrush=new SolidColorBrush(Color.FromRgb(68,68,68));
                 hex.BorderBrush=new SolidColorBrush(Color.FromRgb(68,68,68));
                 sample.Background=new SolidColorBrush(color);if(!fromField)field.SetColor(color);
-                syncing=false;changed();
+                syncing=false;if(modified)changed();
             };
             field.Changed+=color=>applyColor(color,true);
             Action commitRgb=()=>
@@ -549,7 +662,7 @@ namespace Lucent
             var box=new StackPanel {Margin=new Thickness(0,14,0,0)};
             crosshairMonitorButtons.Clear();
             var screens=System.Windows.Forms.Screen.AllScreens;
-            if(screens.Length<2)return box;
+            if(screens.Length<2){box.Visibility=Visibility.Collapsed;return box;}
             box.Children.Add(Step("Show the crosshair on"));
             var row=new WrapPanel();
             for(int i=0;i<screens.Length;i++)
@@ -586,13 +699,15 @@ namespace Lucent
             ShowCrosshairMonitor();
             SetStatus("Crosshair moved to that display");
         }
-        Button crosshairButton;
         void ToggleCrosshair()
         {
             if(TestMode)return;
             if(crosshair==null){crosshair=new CrosshairOverlay();crosshair.SetMonitor(preferences.CrosshairMonitor);ConfigureCrosshair();crosshair.Show();Count(c=>c.CrosshairUses++);SetStatus("Crosshair on");}
             else{crosshair.Dispose();crosshair=null;SetStatus("Crosshair off");}
-            crosshairButton.Content=crosshair==null?"Turn crosshair on":"Turn crosshair off";
+#if SNAPSHOT_EXE && !LUCENT_STABLE
+            VisionTiming.Crosshair=crosshair!=null;
+#endif
+            if(crosshairSwitch!=null)crosshairSwitch.IsChecked=crosshair!=null;
             UpdateHome();
         }
     }
