@@ -4,6 +4,32 @@ using System.Runtime.InteropServices;
 
 namespace Lucent
 {
+    // Windows only takes whole pixels for where a zoomed picture starts. Cutting the fraction off moved the middle by up to a zoomed pixel,
+    // differently on every wheel step, so a crosshair wobbled. This picks the nearest zoom whose start is a whole pixel both ways.
+    internal static class ZoomCenter
+    {
+        // Half a wheel step (1.2x), so two steps never swap places.
+        const double Reach=.0912;
+        internal static void Fit(int width,int height,double wanted,out float factor,out int left,out int top)
+        {
+            double zoom=Math.Max(Look.MinimumZoom,Math.Min(Look.MaximumZoom,wanted));
+            factor=(float)zoom;
+            left=(int)Math.Round(width*(1-1/zoom)/2);
+            top=(int)Math.Round(height*(1-1/zoom)/2);
+            int a=width,b=height;
+            while(b!=0){int rest=a%b;a=b;b=rest;}
+            // Cutting whole shares off each side keeps the screen's shape: a shares in all, twice cut of them gone.
+            int cut=(int)Math.Round(a*(1-1/zoom)/2);
+            double best=Reach;
+            for(int c=Math.Max(1,cut-1);c<=cut+1&&2*c<a;c++)
+            {
+                double exact=a/(double)(a-2*c),away=Math.Abs(Math.Log(exact/zoom));
+                if(exact>Look.MaximumZoom+.0001||away>=best)continue;
+                best=away;factor=(float)exact;left=width/a*c;top=height/a*c;
+            }
+        }
+    }
+
     // Reads the mouse wheel while zoom is on, so it can change the zoom level, and keeps the wheel from also scrolling or switching
     // weapons in whatever is underneath. It exists only while zoom is on, only sees the wheel (no clicks, no keys, no movement), and
     // sends nothing anywhere.

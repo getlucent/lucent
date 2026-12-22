@@ -46,6 +46,8 @@ namespace Lucent
             {
                 Zoom=activeZoom?look.Zoom:1,Follow=false,HideCursor=true,
                 Sharpness=activeZoom?.6:0,Adaptive=activeZoom,
+                // Window stretch owns screen capture while it runs, so zoom stays with Windows then.
+                Sharper=activeZoom&&preferences.SharperZoom&&!DesktopOverlayAccess.Shared.StretchActive,
                 Lift=look.DarkEnabled?look.DarkStrength/100:0,
                 Black=look.BlackLevel/100,Tint=ColorMath.TintFor(look.DarkColor)
             };

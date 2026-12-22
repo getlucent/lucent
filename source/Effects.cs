@@ -117,13 +117,20 @@ namespace Lucent
         [DllImport("Magnification.dll",SetLastError=true)]internal static extern bool MagSetFullscreenColorEffect(float[] matrix);
         [DllImport("Magnification.dll",SetLastError=true)]internal static extern bool MagGetFullscreenTransform(out float zoom,out int x,out int y);
         [DllImport("Magnification.dll",SetLastError=true)]internal static extern bool MagSetFullscreenTransform(float zoom,int x,int y);
+        [DllImport("Magnification.dll")]static extern bool MagSetFullscreenUseBitmapSmoothing(bool on);
+        // Without this Windows repeats whole pixels, so at 1.5x one outline of a crosshair is 2 pixels wide and the other 1, and its shape
+        // changes on every wheel step. The call is not in the public headers, so an older Windows may not have it; zoom works without it.
+        static void SmoothZoom(bool on)
+        {
+            try{MagSetFullscreenUseBitmapSmoothing(on);}catch(EntryPointNotFoundException){}
+        }
         static void Check(bool ok)
         {
             if(!ok)throw new InvalidOperationException("Windows denied the display effect ("+Marshal.GetLastWin32Error()+"). No administrator or security setting was changed.");
         }
         public static int Worker(string token,int parentId)
         {
-            bool initialized=false,owns=false;
+            bool initialized=false,owns=false,smooth=false;
             var journal=new EffectJournal();
             string path=Path.Combine(StateStore.Folder,"software-recovery.xml");
             using(var mutex=new Mutex(false,LegacyNames.SoftwareColorMutex))
@@ -167,6 +174,7 @@ namespace Lucent
                         journal.YApplied=zoom<=1?journal.YBefore:y;
                         StateStore.Write(path,journal);
                         if(!ColorMath.Equal(current,journal.Applied))Check(MagSetFullscreenColorEffect(journal.Applied));
+                        if(zoom>1!=smooth){smooth=zoom>1;SmoothZoom(smooth);}
                         Check(MagSetFullscreenTransform(journal.ZoomApplied,journal.XApplied,journal.YApplied));
                         writer.Write("applied");writer.Flush();
                     }
@@ -177,6 +185,7 @@ namespace Lucent
                 {
                     if(initialized)
                     {
+                        if(smooth)SmoothZoom(false);
                         bool restored=true;float[] current=new float[25];
                         if(!MagGetFullscreenColorEffect(current))restored=false;
                         else if(ColorMath.Equal(current,journal.Applied))restored=MagSetFullscreenColorEffect(journal.Before);
@@ -277,11 +286,12 @@ namespace Lucent
                         }
                         writer.Write(1);
                         foreach(float f in matrix)writer.Write(f);
-                        float factor=zoom?(float)Math.Max(Look.MinimumZoom,Math.Min(Look.MaximumZoom,current.Zoom)):1;
                         var screen=System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+                        float factor=1;int left=0,top=0;
+                        if(zoom)ZoomCenter.Fit(screen.Width,screen.Height,current.Zoom,out factor,out left,out top);
                         writer.Write(factor);
-                        writer.Write((int)(screen.Width*(1-1/factor)/2));
-                        writer.Write((int)(screen.Height*(1-1/factor)/2));
+                        writer.Write(left);
+                        writer.Write(top);
                         writer.Flush();
                         answer=reader.ReadString();
                         if(answer!="applied")throw new InvalidOperationException(answer);

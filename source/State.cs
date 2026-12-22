@@ -171,6 +171,8 @@ namespace Lucent
         public int ZoomBind=0;
         public bool ZoomShortcutEnabled=true;
         public bool ZoomGamesOnly=true;
+        // Lucent draws the zoom itself, sharpened, instead of leaving it to Windows. Costs GPU time while zoomed, so it is off unless chosen.
+        public bool SharperZoom=false;
         public bool ZoomBindMigrated=false;
         public string CrosshairColor="#FFFFFF";
         public bool CrosshairOutline=true;

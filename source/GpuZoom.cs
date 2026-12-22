@@ -26,11 +26,13 @@ namespace Lucent
         public double Lift,Black;
         public float[] Tint=new float[]{1,1,1};
         public bool HideCursor=true;
+        // Sharper zoom: draw it here, with the sharpening shader, even when Windows could do the zooming.
+        public bool Sharper;
         // Use the system compositor for centered zoom. No desktop duplication or
         // overlay presentation is needed unless a pixel shader is requested.
         internal bool UseNativeZoom(int monitors)
         {
-            return monitors==1&&Zoom>1.001&&!Follow&&
+            return monitors==1&&Zoom>1.001&&!Follow&&!Sharper&&
                 Lift<=0;
         }
         internal bool Wanted {get{return Zoom>1.001||Lift>0;}}

@@ -116,7 +116,7 @@ namespace Lucent
             report.AppendLine("Game settings in use: "+(activeProfile=="Desktop"?"no":"yes"));
             report.AppendLine(features);
             report.AppendLine("Games with their own settings: "+settings.Profiles.Count);
-            report.AppendLine("Zoom shortcut "+(settings.ZoomShortcutEnabled&&settings.ZoomBind!=0?"on":"off")+", "+(settings.HoldMouse5Zoom?"hold":"toggle")+", only in games "+(settings.ZoomGamesOnly?"yes":"no"));
+            report.AppendLine("Zoom shortcut "+(settings.ZoomShortcutEnabled&&settings.ZoomBind!=0?"on":"off")+", "+(settings.HoldMouse5Zoom?"hold":"toggle")+", only in games "+(settings.ZoomGamesOnly?"yes":"no")+", sharper "+(settings.SharperZoom?"yes":"no"));
             report.AppendLine("Automatic stretch "+(settings.StretchAuto?"on":"off")+", game session "+(settings.SessionOn?"on":"off")+", performance mode "+(settings.PerformanceMode?"on":"off"));
             report.AppendLine("Discord status "+(settings.DiscordOn?"on":"off")+", update checks "+(settings.CheckUpdates?"on":"off")+", close to tray "+(settings.CloseToTray?"on":"off"));
             report.AppendLine("Colors waiting to be restored: "+(File.Exists(Path.Combine(StateStore.Folder,"software-recovery.xml"))?"yes":"no")+

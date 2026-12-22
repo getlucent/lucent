@@ -61,9 +61,29 @@ class ZoomShaderTests
   for(int ms=0;ms<3000;ms+=20)
    if(health.Observe(ms,4,19))throw new Exception("Slow presentation restarted capture");
  }
+ // The middle of the screen must stay in the middle on every wheel step.
+ static void CheckZoomCenter()
+ {
+  var sizes=new[]{1720,1080,1920,1080,2560,1440,3840,2160,3440,1440,1440,1080,1280,960,1280,1024,1680,1050,1600,900,1366,768,1080,1920};
+  for(int i=0;i<sizes.Length;i+=2)
+  {
+   int w=sizes[i],h=sizes[i+1];float last=0;
+   bool exact=!(w==1366);
+   for(double zoom=1.1;;zoom=Math.Min(4,zoom*1.2))
+   {
+    float f;int x,y;ZoomCenter.Fit(w,h,zoom,out f,out x,out y);
+    double dx=Math.Abs((w/2d-x)*f-w/2d),dy=Math.Abs((h/2d-y)*f-h/2d);
+    Check(dx<=(exact?.01:f/2+.01)&&dy<=(exact?.01:f/2+.01),w+"x"+h+" at "+zoom+" is off center by "+dx+", "+dy);
+    Check(f>=last&&f>1&&f<=4.0001&&Math.Abs(Math.Log(f/zoom))<.0912,w+"x"+h+" at "+zoom+" became "+f);
+    Check(x>=0&&y>=0&&x+w/f<=w+.01&&y+h/f<=h+.01,"Zoom shows past the edge");
+    last=f;if(zoom>=4)break;
+   }
+  }
+ }
  [STAThread]static int Main()
  {
   CheckCapturePacing();
+  CheckZoomCenter();
   Check(DesktopGpuZoom.RevealOpacity(0)==0&&DesktopGpuZoom.RevealOpacity(.16)==254,"Overlay must ramp from transparent to just below opaque");
   for(int ms=1;ms<=500;ms++)
    Check(DesktopGpuZoom.RevealOpacity(ms/1000d)>=DesktopGpuZoom.RevealOpacity((ms-1)/1000d),"Overlay reveal must never oscillate");
@@ -83,6 +103,10 @@ class ZoomShaderTests
   Check(saved.Desktop.ZoomSharp=="Adaptive"&&saved.Desktop.Zoom==1.1,"Legacy profile zoom migration");
   zoom.Sharpness=0;
   Check(zoom.UseNativeZoom(1),"Unsharpened zoom bypasses desktop capture");
+  zoom.Sharper=true;
+  Check(!zoom.UseNativeZoom(1),"Sharper zoom is drawn by Lucent, not Windows");
+  zoom.Sharper=false;
+  Check(!new Preferences().SharperZoom,"Sharper zoom is off unless chosen");
   zoom.Zoom=1;
   Check(!zoom.UseNativeZoom(1),"Zoom release restores the transform");
   using(var factory=new Factory1())

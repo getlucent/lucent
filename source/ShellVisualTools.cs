@@ -56,14 +56,23 @@ namespace Lucent
             });
             gamesOnly.Margin=new Thickness(0,14,0,12);
             zoom.Children.Add(gamesOnly);
+            var sharper=Toggle("Sharper zoom",preferences.SharperZoom,on=>
+            {
+                preferences.SharperZoom=on;
+                if(zoomed)UpdateEffects();
+                SaveSoon();
+            });
+            sharper.Margin=new Thickness(0,0,0,0);
+            zoom.Children.Add(sharper);
+            var sharperHint=Text("Sharpens the zoomed picture. Uses more of your graphics card while zoomed.",13);
+            sharperHint.Foreground=Muted;sharperHint.Margin=new Thickness(0,4,0,14);
+            zoom.Children.Add(sharperHint);
             var zoomShortcut=new StackPanel();
             AddZoomBind(zoomShortcut,"Zoom bind");
             var bindLine=(DockPanel)zoomShortcut.Children[0];
             var bindTitle=(TextBlock)bindLine.Children[1];bindTitle.Text="Zoom shortcut";bindTitle.Margin=new Thickness(0);
             bindTitle.FontWeight=FontWeights.SemiBold;
-            var bindKey=(Button)bindLine.Children[0];bindKey.Margin=new Thickness(0,0,0,0);
-            zoom.Children.Add(new Border {Height=76,BorderBrush=new SolidColorBrush(Color.FromArgb(25,255,255,255)),
-                BorderThickness=new Thickness(0,1,0,0),Child=zoomShortcut});
+            CardFooter(zoom,zoomShortcut,3);
 
             var radarBox=Section("Sound radar","");
             radarBox.Children.RemoveAt(0);
@@ -115,13 +124,16 @@ namespace Lucent
             VisionLevel(box,"Strength",0,100,current.DarkStrength,v=>current.DarkStrength=v,"%");
             VisionLevel(box,"Black level",0,100,current.BlackLevel,v=>current.BlackLevel=v,"%");
 
+            // Its shortcut sits at the bottom of the card, like the zoom one.
+            var shortcut=new StackPanel();
+            BindRow(shortcut,"Night Vision toggle",()=>preferences.DarkKey,v=>preferences.DarkKey=v,DarkBindPressed,"Night Vision shortcut");
+            VisionShortcut(shortcut,"Night Vision shortcut","Hold and scroll to adjust strength.");
+            CardFooter(box,shortcut,4);
+
             var light=new StackPanel();
             visionSample=new VisionSample();
             light.Children.Add(visionSample);
             light.Children.Add(ResponsiveColumns(box,zoom));
-            var shortcut=new StackPanel {Margin=new Thickness(20,0,13,0)};
-            BindRow(shortcut,"Night Vision toggle",()=>preferences.DarkKey,v=>preferences.DarkKey=v,DarkBindPressed,"Night Vision shortcut");
-            light.Children.Add(VisionShortcut(shortcut,"Night Vision shortcut","Hold and scroll to adjust strength."));
             visionSample.IsVisibleChanged+=(sender,args)=>RefreshVisionSample();
             darkBoostToggle.Click+=(sender,args)=>RefreshVisionSample();
             radarSample=new RadarSample();
@@ -133,16 +145,24 @@ namespace Lucent
                 new FrameworkElement[]{light,radarPage}));
             return stack;
         }
-        Border VisionShortcut(StackPanel shortcut,string title,string description)
+        // The shortcut row at the bottom of a card: a line, then the row with the same space above and below it.
+        static void CardFooter(SectionPanel card,StackPanel shortcut,double above)
+        {
+            var row=(DockPanel)shortcut.Children[0];row.Margin=new Thickness(0,14,0,14);
+            ((Button)row.Children[0]).Margin=new Thickness(0);
+            var inside=card.Content.Margin;card.Content.Margin=new Thickness(inside.Left,inside.Top,inside.Right,0);
+            card.Children.Add(new Border {Margin=new Thickness(0,above,0,0),BorderBrush=new SolidColorBrush(Color.FromArgb(25,255,255,255)),
+                BorderThickness=new Thickness(0,1,0,0),Child=shortcut});
+        }
+        void VisionShortcut(StackPanel shortcut,string title,string description)
         {
             var bind=(DockPanel)shortcut.Children[0];
             var bindLabel=(TextBlock)bind.Children[1];
             bind.Children.Remove(bindLabel);bindLabel.Text=title;bindLabel.FontWeight=FontWeights.SemiBold;
-            var bindContent=new WrapPanel {VerticalAlignment=VerticalAlignment.Center};
-            bindLabel.Margin=new Thickness(0,0,18,0);bindContent.Children.Add(bindLabel);
+            var bindContent=new StackPanel {VerticalAlignment=VerticalAlignment.Center};
+            bindLabel.Margin=new Thickness(0,0,0,3);bindContent.Children.Add(bindLabel);
             var hint=Text(description,13);hint.Foreground=Muted;hint.Margin=new Thickness(0);
             bindContent.Children.Add(hint);bind.Children.Add(bindContent);
-            return new Border {CornerRadius=new CornerRadius(14),Background=cardSurface,Child=shortcut};
         }
         static void SetupVisionOption(Button chip,string name,bool active)
         {
