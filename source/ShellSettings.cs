@@ -348,6 +348,8 @@ namespace Lucent
             updates.Margin=new Thickness(0);
             page.Children.Add(new Border {Child=updates,Background=settingsGroupSurface,CornerRadius=new CornerRadius(18),Padding=new Thickness(22,20,22,20),Margin=new Thickness(0,0,0,14)});
 
+            page.Children.Add(LogsCard());
+
             // ---- Places to go: a grid of tiles.
             page.Children.Add(new TextBlock {Text="Links and folders",FontSize=15,FontWeight=FontWeights.Bold,Margin=new Thickness(4,6,0,10)});
             var tiles=new WrapPanel();

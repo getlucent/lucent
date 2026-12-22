@@ -22,33 +22,49 @@ namespace Lucent
         const uint ExecutionSpeed=1,IgnoreTimerResolution=4;
         const uint ActiveEffectFlags=ExecutionSpeed|IgnoreTimerResolution;
         const int PowerThrottling=4;
-        PowerState saved;
-        bool changed,requested;
+        // Vision and Window stretch can overlap for a moment while one hands over to the other.
+        // The process setting is shared, so it goes back only when the last of them ends.
+        static readonly object Gate=new object();
+        static int users;
+        static PowerState saved;
+        static bool changed;
+        bool requested,held;
 
         public VisionTimer()
         {
             // A click-through overlay never takes foreground focus. Windows can
             // throttle its frame submissions as background work even with precise
             // timers. Request full execution speed only while rendering.
-            try
+            held=true;
+            lock(Gate)
             {
-                saved.Version=1;
-                if(GetProcessInformation(GetCurrentProcess(),PowerThrottling,ref saved,12))
-                {
-                    var active=saved;
-                    active.Version=1;
-                    active.Control|=ActiveEffectFlags;
-                    active.State&=~ActiveEffectFlags;
-                    changed=SetProcessInformation(GetCurrentProcess(),PowerThrottling,ref active,12);
-                }
+                if(users++==0)
+                    try
+                    {
+                        saved=new PowerState {Version=1};
+                        if(GetProcessInformation(GetCurrentProcess(),PowerThrottling,ref saved,12))
+                        {
+                            var active=saved;
+                            active.Version=1;
+                            active.Control|=ActiveEffectFlags;
+                            active.State&=~ActiveEffectFlags;
+                            changed=SetProcessInformation(GetCurrentProcess(),PowerThrottling,ref active,12);
+                        }
+                    }
+                    catch(EntryPointNotFoundException){}
             }
-            catch(EntryPointNotFoundException){}
             requested=timeBeginPeriod(1)==0;
         }
         public void Dispose()
         {
             if(requested){timeEndPeriod(1);requested=false;}
-            if(changed){SetProcessInformation(GetCurrentProcess(),PowerThrottling,ref saved,12);changed=false;}
+            if(!held)return;
+            held=false;
+            lock(Gate)
+            {
+                if(--users>0||!changed)return;
+                SetProcessInformation(GetCurrentProcess(),PowerThrottling,ref saved,12);changed=false;
+            }
         }
     }
 

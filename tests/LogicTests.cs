@@ -7,8 +7,43 @@ internal static class LogicTests
 {
     static void Check(bool condition,string message){if(!condition)throw new Exception(message);}
     static float[] Transform(float[] matrix,float r,float g,float b){float[] source={r,g,b,1,1},result=new float[5];for(int i=0;i<5;i++)for(int j=0;j<5;j++)result[j]+=source[i]*matrix[i*5+j];return result;}
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool GetProcessInformation(IntPtr process,int kind,uint[] state,int size);
+    // The process' power throttling: which settings are chosen, and their values.
+    static string Throttling()
+    {
+        var state=new uint[]{1,0,0};
+        Check(GetProcessInformation(System.Diagnostics.Process.GetCurrentProcess().Handle,4,state,12),"The process power setting could not be read");
+        return state[1]+"/"+state[2];
+    }
+    static void SupportLogs()
+    {
+        const string raw="at C:\\Users\\Sam Jones\\Games\\x.exe on SAM-PC for samj, mail sam@mail.com https://discord.com/api/webhooks/12345/abcDEF and https://a.b/c?token=secret version 1.1226.2.7 resample";
+        string clean=SupportLog.Clean(raw,"samj","SAM-PC");
+        foreach(string secret in new[]{"Sam Jones","SAM-PC","samj","sam@mail.com","webhooks","abcDEF","secret"})Check(clean.IndexOf(secret,StringComparison.OrdinalIgnoreCase)<0,"Logs must not contain "+secret+": "+clean);
+        Check(clean.Contains("\\Games\\x.exe")&&clean.Contains("1.1226.2.7")&&clean.Contains("resample"),"Logs keep what helps: "+clean);
+        string before=StateStore.Folder,folder=Path.Combine(Path.GetTempPath(),"lucent-logs-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(folder);
+        try
+        {
+            StateStore.Folder=folder;
+            SupportLog.Note("not yet");Check(!File.Exists(Path.Combine(folder,"activity.log")),"Nothing is written before the app starts");
+            File.WriteAllLines(Path.Combine(folder,"activity.log"),Enumerable.Range(0,900).Select(i=>"line "+i).ToArray());
+            SupportLog.Start();SupportLog.Note("Shown: first\r\nsecond");SupportLog.Enabled=false;
+            var lines=File.ReadAllLines(Path.Combine(folder,"activity.log"));
+            Check(lines.Length==302&&lines[0]=="line 600"&&lines[301].EndsWith("Shown: first second"),"The history stays short, one line each");
+            File.WriteAllText(Path.Combine(folder,"crash.log"),new string('x',90000)+" LAST CRASH in "+Environment.UserName);
+            var prefs=new Preferences();prefs.Profiles.Add(new GameProfile {Name="PrivateGame",Executable="C:\\private.exe"});
+            string report=SupportLog.Report(prefs,"PrivateGame","Vibrance 100%");
+            Check(report.Contains("LAST CRASH in [user]")&&report.Contains("Games with their own settings: 1")&&report.Contains("Monitor "),"The report holds the crash and the PC");
+            Check(!report.Contains("PrivateGame")&&!report.Contains("private.exe")&&report.Length<140000,"The game list stays out and the file stays small");
+            string one=SupportLog.Save(report,folder),two=SupportLog.Save(report,folder);
+            Check(one!=two&&File.ReadAllText(one)==report,"Saving again never replaces a file");
+        }
+        finally{SupportLog.Enabled=false;StateStore.Folder=before;Directory.Delete(folder,true);}
+        Console.WriteLine("PASS: the log file keeps crashes and history, and leaves out names, folders, emails, webhooks and the game list");
+    }
     static void Main()
     {
+        SupportLogs();
         Check(ColorMath.Equal(ColorMath.Build(new Look()),ColorMath.Identity()),"Neutral color is not identity");
         var oldLook = new Look { Saturation = 0 }; Check(oldLook.Saturation == 100 && ColorMath.Equal(ColorMath.Build(oldLook), ColorMath.Identity()), "Legacy sub-neutral vibrance must become neutral");
         var red=Transform(ColorMath.Build(new Look {Red=100}),0,0,1);Check(red[0]>.01&&red[1]==0&&red[2]==0,"Full red filter must retain blue input as red luminance");
@@ -297,6 +332,27 @@ internal static class LogicTests
         state.Save(folder);var loaded=GameSessionState.Load(folder);
         Check(loaded!=null&&loaded.Active&&loaded.PowerChanged&&loaded.PowerBefore==state.PowerBefore&&loaded.Closed.Count==2&&loaded.Game=="VALORANT","Game session: the session file does not keep what to put back");
         GameSessionState.Clear(folder);Check(GameSessionState.Load(folder)==null,"Game session: the session file was not cleared");
+        // what a game's settings changed, kept for a start after a crash
+        var recovery=new GameRecovery{Executable=@"C:\Games\Rust.exe",Device=@"\\.\DISPLAY1",Width=1920,Height=1080,Hz=300,SetWidth=1440,SetHeight=1080,SetHz=300};
+        recovery.Volumes.Add(new SavedVolume{Source="Spotify.exe",Target=.3f,Levels=new System.Collections.Generic.List<SavedLevel>{new SavedLevel{Session="one",Level=.8f}}});
+        GameRecovery.Store(folder,recovery);var kept=GameRecovery.Load(folder);
+        Check(kept!=null&&kept.HasDisplay&&kept.Width==1920&&kept.SetWidth==1440&&kept.Volumes.Count==1&&kept.Volumes[0].Levels[0].Level==.8f,"Game recovery: the file does not keep what to put back");
+        Check(kept.Owns(1440,1080,300)&&!kept.Owns(1920,1080,300)&&!kept.Owns(1440,1080,144),"Game recovery: only the mode Lucent set may be undone");
+        var same=new GameProfile{Executable=@"c:\games\rust.exe",UseResolution=true,ResolutionWidth=1440,ResolutionHeight=1080};
+        Check(kept.StillWanted(same),"Game recovery: a game that is still running keeps its mode");
+        same.ResolutionWidth=1280;Check(!kept.StillWanted(same),"Game recovery: a changed resolution must not be taken for the old one");
+        same.ResolutionWidth=1440;same.Executable=@"C:\Games\Other.exe";Check(!kept.StillWanted(same)&&!kept.StillWanted(null),"Game recovery: another game, or none, must not keep the mode");
+        GameRecovery.Store(folder,new GameRecovery());Check(!File.Exists(GameRecovery.PathOf(folder)),"Game recovery: the file must go when nothing is left to put back");
+        File.WriteAllText(GameRecovery.PathOf(folder),"<broken");Check(GameRecovery.Load(folder)==null,"Game recovery: a damaged file must be ignored");
+        // two effects handing over: the first to end must not bring throttling back for the other
+        var idle=Throttling();var first=new VisionTimer();var second=new VisionTimer();
+        if(Throttling()!=idle)
+        {
+            var active=Throttling();
+            first.Dispose();first.Dispose();Check(Throttling()==active,"Throttling came back while another effect was still drawing");
+        }
+        first.Dispose();second.Dispose();Check(Throttling()==idle,"The process power setting was not put back");
+        Console.WriteLine("PASS: game recovery file, ownership and still-running rules; overlapping effects keep full speed until the last one ends.");
         // the real power API answers (read only)
         Check(PowerPlans.List().Count>0&&PowerPlans.Active()!=Guid.Empty,"Game session: Windows' power plans could not be read");
         Console.WriteLine("PASS: game session: launchers kept for Steam/Riot/Epic/Xbox games and unknown paths, fastest plan picked (Ultimate, tool plans, High, none), session file, power plans read.");

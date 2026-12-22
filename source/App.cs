@@ -62,6 +62,8 @@ namespace Lucent
 #endif
         static void LogCrash(object error)
         {
+            var problem=error as Exception;
+            SupportLog.Note("Crash: "+(problem==null?"unknown":problem.GetType().Name+": "+problem.Message));
             try
             {
                 Directory.CreateDirectory(StateStore.Folder);
@@ -110,9 +112,10 @@ namespace Lucent
                     return;
                 }
                 if(capture)StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data");
+                if(!capture)SupportLog.Start();
                 StartJitProfile();
                 Forms.Application.EnableVisualStyles();var app=new Application {ShutdownMode=ShutdownMode.OnMainWindowClose};
-                AppDomain.CurrentDomain.UnhandledException+=(s,e)=>LogCrash(e.ExceptionObject);
+                AppDomain.CurrentDomain.UnhandledException+=(s,e)=>{LogCrash(e.ExceptionObject);if(e.IsTerminating&&!capture)GameRecovery.RestoreDisplayNow(StateStore.Folder);};
                 app.DispatcherUnhandledException+=(s,e)=>
                 {
                     if(args.Contains("--capture"))
@@ -163,6 +166,7 @@ namespace Lucent
 #endif
                     if(args.Contains("--tray"))window.Hide();
                     app.Run();
+                    SupportLog.Note("Lucent closed normally");
                 }
             }
         }
@@ -725,6 +729,7 @@ namespace Lucent
         // title is an optional bold first line; seconds is how long it stays.
         internal void ShowNotice(string title,string body,int seconds)
         {
+            if(!TestMode)SupportLog.Note("Shown: "+(string.IsNullOrEmpty(title)?"":title+": ")+body);
             statusTimer.Stop();
             statusTitle.Text=title??"";statusTitle.Visibility=string.IsNullOrEmpty(title)?Visibility.Collapsed:Visibility.Visible;
             status.Text=body;status.Foreground=string.IsNullOrEmpty(title)?Brushes.White:new SolidColorBrush(Color.FromArgb(205,255,255,255));
@@ -740,7 +745,7 @@ namespace Lucent
             statusTimer.Interval=TimeSpan.FromSeconds(seconds);statusTimer.Start();
         }
         // Tests must never wait on a dialog nobody can see, so there the message goes to the status line instead.
-        void Message(string value){if(TestMode){SetStatus(value);return;}MessageBox.Show(this,value,"Lucent",MessageBoxButton.OK,MessageBoxImage.Information);}
+        void Message(string value){if(TestMode){SetStatus(value);return;}SupportLog.Note("Shown: "+value);MessageBox.Show(this,value,"Lucent",MessageBoxButton.OK,MessageBoxImage.Information);}
         void OnClosing(object sender,System.ComponentModel.CancelEventArgs args)
         {
             if(closing)return;

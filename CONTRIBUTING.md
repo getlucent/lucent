@@ -16,6 +16,6 @@ Open a command prompt in `source` and run `build-local.cmd`. From the same direc
 
 - Keep the existing architecture and dependencies. Do not add network calls, services, drivers or scheduled tasks.
 - Apply display modes only through an explicit control, shortcut, or enabled game profile. Keep game adjustments outside the game process and keep anti-cheat and security components untouched.
-- Lyrics, artist pictures and Discord Rich Presence stay opt-in.
+- Lyrics and artist pictures stay opt-in. Discord Rich Presence is on by default and must stay easy to turn off in Settings.
 
 By contributing you agree your work is released under the MIT license.

@@ -2,6 +2,14 @@
 
 Get the [latest Windows installer](https://github.com/getlucent/lucent/releases/latest/download/Lucent-Setup.exe).
 
+## Lucent 1.0.1
+
+- If Lucent closes unexpectedly during a game, your display resolution comes back the next time it starts. App volumes come back too while the same audio app is still open.
+- Crosshair changes you make during a game are kept, unless that game has its own crosshair.
+- Window Stretch now asks Windows for full speed while it draws, like Night Vision.
+- Download your logs from Settings, About. It saves one file you can send when something goes wrong.
+- The dots on the update screen keep moving when animation effects are off in Windows.
+
 ## Lucent 1.0
 
 The public version numbers now start at 1.0. This release follows 1.226.1 and keeps the existing automatic update sequence.

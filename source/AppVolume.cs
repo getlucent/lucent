@@ -2,6 +2,7 @@ using System;
 using System.Diagnostics;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace Lucent
@@ -127,31 +128,41 @@ namespace Lucent
         }
         // Keep separate levels for apps with multiple audio streams. A restarted app has
         // new instance IDs, so a game ending cannot overwrite the new session's volume.
-        internal static Action TemporaryLevel(string source,float target)
+        internal static SavedVolume Remember(string source,float target)
         {
-            var previous=new Dictionary<string,float>();
+            var saved=new SavedVolume {Source=source,Target=target};
             Each(source,(volume,info)=>
             {
                 string id;float before;
                 if(info.GetSessionInstanceIdentifier(out id)<0||string.IsNullOrEmpty(id)||volume.GetMasterVolume(out before)<0)return false;
-                Guid context=Origin;
-                if(volume.SetMasterVolume(target,ref context)<0)return false;
-                previous[id]=before;
+                saved.Levels.Add(new SavedLevel {Session=id,Level=before});
                 return true;
             });
-            return ()=>
+            return saved;
+        }
+        internal static void ApplyTemporary(SavedVolume saved)
+        {
+            Each(saved.Source,(volume,info)=>
             {
-                if(previous.Count==0)return;
-                Each(source,(volume,info)=>
-                {
-                    string id;float level,before;
-                    if(info.GetSessionInstanceIdentifier(out id)<0||!previous.TryGetValue(id,out before))return false;
-                    if(volume.GetMasterVolume(out level)<0||Math.Abs(level-target)>.001)return false;
-                    Guid context=Origin;
-                    return volume.SetMasterVolume(before,ref context)>=0;
-                });
-                previous.Clear();
-            };
+                string id;
+                if(info.GetSessionInstanceIdentifier(out id)<0||!saved.Levels.Any(l=>l.Session==id))return false;
+                Guid context=Origin;
+                return volume.SetMasterVolume(saved.Target,ref context)>=0;
+            });
+        }
+        // A level changed by hand since then is kept.
+        internal static void Restore(SavedVolume saved)
+        {
+            if(saved.Levels.Count==0)return;
+            Each(saved.Source,(volume,info)=>
+            {
+                string id;float level;
+                if(info.GetSessionInstanceIdentifier(out id)<0)return false;
+                var before=saved.Levels.FirstOrDefault(l=>l.Session==id);
+                if(before==null||volume.GetMasterVolume(out level)<0||Math.Abs(level-saved.Target)>.001)return false;
+                Guid context=Origin;
+                return volume.SetMasterVolume(before.Level,ref context)>=0;
+            });
         }
         // The loudest level among the app's sessions, and whether all of them are muted. False when the app has no audio session yet.
         public static bool TryGet(string source,out float level,out bool muted)

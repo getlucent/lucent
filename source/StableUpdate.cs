@@ -274,8 +274,8 @@ namespace Lucent
                 pulse.KeyFrames.Add(new LinearDoubleKeyFrame(.35,TimeSpan.FromMilliseconds(delay)));
                 pulse.KeyFrames.Add(new LinearDoubleKeyFrame(1,TimeSpan.FromMilliseconds(delay+220)));
                 pulse.KeyFrames.Add(new LinearDoubleKeyFrame(.35,TimeSpan.FromMilliseconds(delay+510)));
-                dot.IsVisibleChanged+=(s,e)=>dot.BeginAnimation(UIElement.OpacityProperty,
-                    dot.IsVisible&&SystemParameters.ClientAreaAnimation?pulse:null);
+                // Always moving, even with Windows' animation effects off: this is what shows the download has not frozen.
+                dot.IsVisibleChanged+=(s,e)=>dot.BeginAnimation(UIElement.OpacityProperty,dot.IsVisible?pulse:null);
                 dots.Children.Add(dot);
             }
             Grid.SetColumn(dots,2);

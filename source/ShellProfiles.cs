@@ -1028,6 +1028,7 @@ namespace Lucent
                 var profiles=preferences.Profiles.ToArray();
                 var match=await Task.Run(()=>FindRunningProfile(profiles));
                 if(closing||(match!=null&&!preferences.Profiles.Contains(match)))return;
+                if(!gameRecoveryChecked){gameRecoveryChecked=true;RecoverGameChanges(match);}
                 ApplyDetectedGameProfile(match);
             }
             finally{profilePolling=false;}
@@ -1058,7 +1059,7 @@ namespace Lucent
             lookBeforeGame=null;
         }
         // ---- What a game's profile changes beyond the look, and how it is put back.
-        // Kept while the game runs: the main display's mode before the switch, and the crosshair (and whether it was shown) before it.
+        // Kept while the game runs: the main display's mode before the switch, and, when the game has a crosshair of its own, the one before it.
         sealed class GameRestore
         {
             public string Device,Executable;
@@ -1070,6 +1071,49 @@ namespace Lucent
         }
         GameRestore gameRestore,pendingDisplayRestore;
         DispatcherTimer profileDisplayTimer;
+        bool gameRecoveryChecked;
+        // A display mode found still applied after Lucent was cut off while its game kept running.
+        GameRecovery keptDisplay;
+        void SaveGameRecovery()
+        {
+            if(TestMode)return;
+            var display=gameRestore!=null&&gameRestore.Device!=null?gameRestore:pendingDisplayRestore;
+            var state=new GameRecovery();
+            if(display!=null&&display.Device!=null)
+            {
+                state.Executable=display.Executable;state.Device=display.Device;
+                state.Width=display.Width;state.Height=display.Height;state.Hz=display.Hz;
+                state.SetWidth=display.SetWidth;state.SetHeight=display.SetHeight;state.SetHz=display.SetHz;
+            }
+            else if(keptDisplay!=null)
+            {
+                state.Executable=keptDisplay.Executable;state.Device=keptDisplay.Device;
+                state.Width=keptDisplay.Width;state.Height=keptDisplay.Height;state.Hz=keptDisplay.Hz;
+                state.SetWidth=keptDisplay.SetWidth;state.SetHeight=keptDisplay.SetHeight;state.SetHz=keptDisplay.SetHz;
+            }
+            state.Volumes.AddRange(gameVolumes);
+            GameRecovery.Store(StateStore.Folder,state);
+        }
+        // Lucent was cut off during a game last time: put back what it had changed, or carry on when that game is still running.
+        void RecoverGameChanges(GameProfile running)
+        {
+            var left=GameRecovery.Load(StateStore.Folder);if(left==null)return;
+            foreach(var saved in left.Volumes)AppVolume.Restore(saved);
+            left.Volumes.Clear();
+            var now=left.HasDisplay?DisplayService.GetCurrentMode(left.Device):null;
+            if(now==null||!left.Owns(now.Width,now.Height,now.Frequency)){GameRecovery.Store(StateStore.Folder,null);return;}
+            GameRecovery.Store(StateStore.Folder,left);
+            if(left.StillWanted(running)){keptDisplay=left;return;}
+            var restore=new GameRestore {Executable=left.Executable,Device=left.Device,Width=left.Width,Height=left.Height,Hz=left.Hz,
+                SetWidth=left.SetWidth,SetHeight=left.SetHeight,SetHz=left.SetHz,DisplayApplied=true};
+            if(SetProfileDisplayMode(restore,false,true)){SaveGameRecovery();SetStatus("Your display is back to how it was before the game.");}
+            else if(restore.Device!=null)RetryDisplayRestore(restore);
+        }
+        void UseGameCrosshair(GameRestore restore,GameProfile game)
+        {
+            if(restore.Crosshair==null){restore.Crosshair=preferences.Crosshair.Copy();restore.CrosshairWasOn=crosshair!=null;}
+            SetCrosshair(game.Crosshair.Copy(),game.CrosshairOn);
+        }
         void ApplyGameExtras(GameProfile game)
         {
             var restore=gameRestore=new GameRestore();var applied=new List<string>();
@@ -1083,7 +1127,16 @@ namespace Lucent
             {
                 var primary=DisplayService.GetDisplays().FirstOrDefault(d=>d.IsPrimary);
                 var before=primary==null?null:DisplayService.GetCurrentMode(primary.DeviceName);
-                if(before!=null)
+                var kept=keptDisplay;keptDisplay=null;
+                if(before!=null&&kept!=null&&kept.Device==primary.DeviceName&&kept.Owns(before.Width,before.Height,before.Frequency)&&kept.StillWanted(game))
+                {
+                    restore.Device=kept.Device;restore.Executable=game.Executable;restore.DisplayApplied=true;
+                    restore.Width=kept.Width;restore.Height=kept.Height;restore.Hz=kept.Hz;
+                    restore.SetWidth=kept.SetWidth;restore.SetHeight=kept.SetHeight;restore.SetHz=kept.SetHz;
+                    SaveGameRecovery();
+                    if(game.RestoreDisplayOnAltTab)WatchProfileDisplayFocus();
+                }
+                else if(before!=null)
                 {
                     int w=game.UseResolution?game.ResolutionWidth:before.Width,h=game.UseResolution?game.ResolutionHeight:before.Height;
                     int hz=game.RefreshHz>0?game.RefreshHz:before.Frequency;
@@ -1092,30 +1145,30 @@ namespace Lucent
                         restore.Device=primary.DeviceName;restore.Width=before.Width;restore.Height=before.Height;restore.Hz=before.Frequency;
                         restore.SetWidth=w;restore.SetHeight=h;restore.SetHz=hz;
                         restore.Executable=game.Executable;
-                        if(game.RestoreDisplayOnAltTab)
-                        {
-                            if(profileDisplayTimer==null)
-                            {
-                                profileDisplayTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(225)};
-                                profileDisplayTimer.Tick+=(s,e)=>UpdateProfileDisplayFocus();
-                            }
-                            profileDisplayTimer.Start();
-                        }
+                        SaveGameRecovery();
+                        if(game.RestoreDisplayOnAltTab)WatchProfileDisplayFocus();
                         else if(SetProfileDisplayMode(restore,true))applied.Add(w+" × "+h+" at "+hz+" Hz");
                     }
                 }
             }
             if(game.UseStretch&&!TestMode)BeginProfileStretch(game);
-            restore.Crosshair=preferences.Crosshair.Copy();
-            restore.CrosshairWasOn=crosshair!=null;
             if(game.UseCrosshair&&game.Crosshair!=null)
             {
-                SetCrosshair(game.Crosshair.Copy(),game.CrosshairOn);
+                UseGameCrosshair(restore,game);
                 applied.Add(game.CrosshairOn?"crosshair":"crosshair off");
             }
             if(current.DarkEnabled)applied.Add("Night Vision");
             if(!game.InheritVibrance&&current.Saturation>Look.MinimumVibrance+.5)applied.Add("vibrance "+Math.Round(current.Saturation)+"%");
             if(preferences.ProfileToast&&!TestMode)GameToast.Show("Applied: "+game.Name+" profile",string.Join("  ·  ",applied.ToArray()),game.Executable);
+        }
+        void WatchProfileDisplayFocus()
+        {
+            if(profileDisplayTimer==null)
+            {
+                profileDisplayTimer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(225)};
+                profileDisplayTimer.Tick+=(s,e)=>UpdateProfileDisplayFocus();
+            }
+            profileDisplayTimer.Start();
         }
         bool SetProfileDisplayMode(GameRestore restore,bool apply,bool quiet=false)
         {
@@ -1171,8 +1224,10 @@ namespace Lucent
                 if(SetProfileDisplayMode(restore,false,true)||restore.Device==null)break;
             }
             pendingDisplayRestore=null;
+            // The recovery file stays after a failure, so the next start tries again.
             if(restore.DisplayApplied&&restore.Device!=null)
                 SetStatus("Could not restore the previous display mode. Check Display settings.");
+            else SaveGameRecovery();
         }
         void RestoreAfterGame()
         {
@@ -1180,14 +1235,19 @@ namespace Lucent
             EndProfileStretch();RestoreVolumes();
             // Cancel pending callbacks before a new profile takes ownership or Lucent exits.
             var pending=pendingDisplayRestore;pendingDisplayRestore=null;
-            if(pending!=null&&!TestMode)SetProfileDisplayMode(pending,false);
+            bool stuck=false;
+            if(pending!=null&&!TestMode)stuck=!SetProfileDisplayMode(pending,false)&&pending.Device!=null;
             var restore=gameRestore;gameRestore=null;
             if(restore!=null&&restore.Device!=null&&restore.DisplayApplied&&!TestMode)
             {
                 bool retry=!closing&&lastAutoProfile==null;
-                if(!SetProfileDisplayMode(restore,false,retry)&&retry&&restore.Device!=null)
-                    RetryDisplayRestore(restore);
+                if(!SetProfileDisplayMode(restore,false,retry)&&restore.Device!=null)
+                {
+                    stuck=true;
+                    if(retry)RetryDisplayRestore(restore);
+                }
             }
+            if(!stuck&&gameRecoveryChecked)SaveGameRecovery();
             if(restore==null)return;
             if(restore.Crosshair!=null&&closing)preferences.Crosshair=restore.Crosshair;
             else if(restore.Crosshair!=null)SetCrosshair(restore.Crosshair,restore.CrosshairWasOn);

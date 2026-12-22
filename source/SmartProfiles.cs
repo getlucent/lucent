@@ -331,8 +331,12 @@ namespace Lucent
             };
             Action applyCrosshair=()=>{
                 if(gameRestore==null||lastAutoProfile!=p.Executable)return;
-                if(p.UseCrosshair&&p.Crosshair!=null)SetCrosshair(p.Crosshair.Copy(),p.CrosshairOn);
-                else if(gameRestore.Crosshair!=null)SetCrosshair(gameRestore.Crosshair.Copy(),gameRestore.CrosshairWasOn);
+                if(p.UseCrosshair&&p.Crosshair!=null)UseGameCrosshair(gameRestore,p);
+                else if(gameRestore.Crosshair!=null)
+                {
+                    var before=gameRestore.Crosshair;gameRestore.Crosshair=null;
+                    SetCrosshair(before,gameRestore.CrosshairWasOn);
+                }
             };
             visibility.SelectionChanged+=(s,e)=>{
                 p.UseCrosshair=visibility.SelectedIndex!=0;p.CrosshairOn=visibility.SelectedIndex==1;
@@ -486,14 +490,19 @@ namespace Lucent
             size.SelectionChanged+=(s,e)=>refreshStretch();
         }
 
-        readonly List<Action> gameVolumes=new List<Action>();
+        readonly List<SavedVolume> gameVolumes=new List<SavedVolume>();
         void SetGameVolume(string source,int percent)
         {
-            if(!TestMode&&!string.IsNullOrEmpty(source))gameVolumes.Add(AppVolume.TemporaryLevel(source,percent/100f));
+            if(TestMode||string.IsNullOrEmpty(source))return;
+            var saved=AppVolume.Remember(source,percent/100f);
+            if(saved.Levels.Count==0)return;
+            gameVolumes.Add(saved);
+            SaveGameRecovery();
+            AppVolume.ApplyTemporary(saved);
         }
         void RestoreVolumes()
         {
-            foreach(var restore in gameVolumes)restore();
+            foreach(var saved in gameVolumes)AppVolume.Restore(saved);
             gameVolumes.Clear();
         }
     }

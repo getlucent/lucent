@@ -235,6 +235,8 @@ namespace Lucent
             {
                 cursorApi=MagInitialize();
                 if(!cursorApi)throw new InvalidOperationException("Windows could not start its display tools for Window stretch.");
+                // Like Vision, this overlay never has the focus, so Windows would treat its drawing as background work.
+                using(new VisionTimer())
                 using(var host=new StretchWindow())
                 using(var pointer=new OverlayPointer())
                 using(var cursorClip=new StretchClip())
@@ -266,6 +268,9 @@ namespace Lucent
                         var reshape=Stopwatch.StartNew();var clipClock=Stopwatch.StartNew();
                         var screenCheck=Stopwatch.StartNew();
                         System.Drawing.Rectangle area=System.Drawing.Rectangle.Empty;
+#if SNAPSHOT_EXE && !LUCENT_STABLE
+                        var timing=new StretchTiming();
+#endif
                         while(!stopping)
                         {
                             Forms.Application.DoEvents();
@@ -335,7 +340,11 @@ namespace Lucent
                                 result.CheckError();
                                 try
                                 {
-                                    if(info.LastPresentTime!=0||!haveFrame){using(resource)using(var texture=resource.QueryInterface<Texture2D>())renderer.Capture(texture);haveFrame=fresh=true;}
+                                    if(info.LastPresentTime!=0||!haveFrame){using(resource)using(var texture=resource.QueryInterface<Texture2D>())renderer.Capture(texture);haveFrame=fresh=true;
+#if SNAPSHOT_EXE && !LUCENT_STABLE
+                                        timing.Source(info.AccumulatedFrames);
+#endif
+                                    }
                                     else if(resource!=null)resource.Dispose();
                                 }
                                 finally{capture.ReleaseFrame();}
@@ -344,6 +353,9 @@ namespace Lucent
                             if(!fresh&&host.Showing&&!host.Revealing)continue;
                             renderer.Present((area.Left-bounds.Left)/(float)bounds.Width,(area.Top-bounds.Top)/(float)bounds.Height,area.Width/(float)bounds.Width,area.Height/(float)bounds.Height);
                             Interlocked.Increment(ref FramesDrawn);
+#if SNAPSHOT_EXE && !LUCENT_STABLE
+                            timing.Submitted(bounds);
+#endif
                             if(!host.Showing){host.ShowOnTop();pointer.Raise();}else host.FrameDrawn();
                         }
                         return false;
@@ -358,6 +370,32 @@ namespace Lucent
         }
     }
 
+#if SNAPSHOT_EXE && !LUCENT_STABLE
+    // Test builds only: how many of the desktop's frames the stretch keeps up with, each second.
+    internal sealed class StretchTiming
+    {
+        static readonly System.Collections.Generic.Queue<string> recent=new System.Collections.Generic.Queue<string>();
+        readonly Stopwatch clock=Stopwatch.StartNew();
+        int source,submitted;
+        public void Source(int frames){source+=Math.Max(1,frames);}
+        public void Submitted(System.Drawing.Rectangle bounds)
+        {
+            submitted++;
+            long ms=clock.ElapsedMilliseconds;if(ms<1000)return;
+            string line=DateTime.Now.ToString("HH:mm:ss")+" "+bounds.Width+"x"+bounds.Height+" interval="+ms+"ms source="+source+" submitted="+submitted;
+            source=submitted=0;clock.Restart();
+            ThreadPool.QueueUserWorkItem(_=>{
+                lock(recent)
+                    try
+                    {
+                        recent.Enqueue(line);while(recent.Count>90)recent.Dequeue();
+                        System.IO.File.WriteAllLines(System.IO.Path.Combine(StateStore.Folder,"stretch-timing.log"),recent.ToArray());
+                    }
+                    catch(System.IO.IOException){}catch(UnauthorizedAccessException){}
+            });
+        }
+    }
+#endif
     // A window that can be stretched: one on the taskbar (visible, titled, not a tool window, not hidden by Windows).
     internal sealed class StretchTarget
     {

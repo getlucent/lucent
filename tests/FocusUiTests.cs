@@ -28,7 +28,7 @@ class FocusUiTests
  [STAThread]static int Main(string[] args)
  {
   var app=new Application();int exit=0;
-  app.Dispatcher.BeginInvoke(new Action(async()=>{try{if(args.Length>0&&args[0]=="shell-cpu")await ShellCpu();else if(args.Length>0&&args[0]=="big-open")await BigOpen();else if(args.Length>0&&args[0]=="ui-busy")await UiBusy();else if(args.Length>0&&args[0]=="move-cost")await MoveCost();else if(args.Length>0&&args[0]=="player-bg")await PlayerBackground(args.Length>1?args[1]:"now",args.Length>2?int.Parse(args[2]):32);else if(args.Length>0&&args[0]=="big-lyrics")await BigLyrics(args.Length>1&&args[1]=="real");else if(args.Length>0&&args[0]=="lyrics-click")await LyricsOnClick();else if(args.Length>0&&args[0]=="colors-time")await ColorsTime();else if(args.Length>0&&args[0]=="session-live")await SessionLive();else if(args.Length>0&&args[0]=="stretch-live")await StretchLive(args.Skip(1).ToArray());else if(args.Length>0&&args[0]=="profile-display-live")await ProfileDisplayLive();else if(args.Length>0&&args[0]=="page-shot")await PageShot(args.Length>1?args[1]:"Resolution");else await Run();}catch(Exception error){Console.WriteLine("FAIL: "+error.Message);Console.WriteLine(error);exit=1;}finally{app.Shutdown();}}));app.Run();return exit;
+  app.Dispatcher.BeginInvoke(new Action(async()=>{try{if(args.Length>0&&args[0]=="shell-cpu")await ShellCpu();else if(args.Length>0&&args[0]=="big-open")await BigOpen();else if(args.Length>0&&args[0]=="ui-busy")await UiBusy();else if(args.Length>0&&args[0]=="move-cost")await MoveCost();else if(args.Length>0&&args[0]=="player-bg")await PlayerBackground(args.Length>1?args[1]:"now",args.Length>2?int.Parse(args[2]):32);else if(args.Length>0&&args[0]=="big-lyrics")await BigLyrics(args.Length>1&&args[1]=="real");else if(args.Length>0&&args[0]=="lyrics-click")await LyricsOnClick();else if(args.Length>0&&args[0]=="colors-time")await ColorsTime();else if(args.Length>0&&args[0]=="session-live")await SessionLive();else if(args.Length>0&&args[0]=="stretch-live")await StretchLive(args.Skip(1).ToArray());else if(args.Length>0&&args[0]=="profile-display-live")await ProfileDisplayLive();else if(args.Length>0&&args[0]=="game-crosshair")GameCrosshair();else if(args.Length>0&&args[0]=="page-shot")await PageShot(args.Length>1?args[1]:"Resolution");else await Run();}catch(Exception error){Console.WriteLine("FAIL: "+error.Message);Console.WriteLine(error);exit=1;}finally{app.Shutdown();}}));app.Run();return exit;
  }
  static async Task Run()
  {
@@ -371,6 +371,25 @@ class FocusUiTests
  }
  [System.Runtime.InteropServices.DllImport("user32.dll",EntryPoint="GetWindowLongPtrW")] static extern IntPtr GetWindowLongPtrRaw(IntPtr w,int index);
  static long GetWindowLongPtr(IntPtr w,int index){return GetWindowLongPtrRaw(w,index).ToInt64();}
+ // No window is shown: a crosshair changed while a game runs is kept, unless that game brings its own.
+ static void GameCrosshair()
+ {
+  var shell=new Shell(true);
+  var prefs=(Preferences)Field(shell,"preferences");prefs.ProfileToast=false;
+  Action<string,object[]> call=(name,args)=>typeof(Shell).GetMethod(name,Private).Invoke(shell,args);
+  var start=prefs.Crosshair.OffsetX;
+  var plain=new GameProfile {Name="Plain",Executable="plain.exe"};
+  call("ApplyDetectedGameProfile",new object[]{plain});
+  var edited=prefs.Crosshair.Copy();edited.OffsetX=start+7;prefs.Crosshair=edited;
+  call("ApplyDetectedGameProfile",new object[]{null});
+  Check(prefs.Crosshair.OffsetX==start+7,"A crosshair changed during a game without its own is kept");
+  var own=prefs.Crosshair.Copy();own.OffsetX=start+20;
+  var game=new GameProfile {Name="Own",Executable="own.exe",UseCrosshair=true,CrosshairOn=false,Crosshair=own};
+  call("ApplyDetectedGameProfile",new object[]{game});
+  Check(prefs.Crosshair.OffsetX==start+20,"The game's own crosshair is used");
+  call("ApplyDetectedGameProfile",new object[]{null});
+  Check(prefs.Crosshair.OffsetX==start+7,"The crosshair from before a game with its own comes back");
+ }
  static async Task ProfileDisplayLive()
  {
   var main=DisplayService.GetDisplays().First(d=>d.IsPrimary);
@@ -445,7 +464,10 @@ class FocusUiTests
   StateStore.Folder=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"test-data","focus-page-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(StateStore.Folder);
   var shell=new Shell(true){WindowStartupLocation=WindowStartupLocation.Manual,Left=-20000,Top=0,Width=1280,Height=820,ShowActivated=false};shell.Show();
   await Task.Delay(900);
-  if(page=="Settings")typeof(Shell).GetMethod("SetSettingsOpen",Private).Invoke(shell,new object[]{true});
+  if(page=="About"){typeof(Shell).GetMethod("SetSettingsOpen",Private).Invoke(shell,new object[]{true});typeof(Shell).GetMethod("SelectSettingsCategory",Private|BindingFlags.Public).Invoke(shell,new object[]{"About"});await Task.Delay(600);
+   Func<DependencyObject,Button> find=null;find=o=>{for(int i=0;i<VisualTreeHelper.GetChildrenCount(o);i++){var c=VisualTreeHelper.GetChild(o,i);var b=c as Button;if(b!=null&&(b.Content as string)=="Download logs")return b;var r=find(c);if(r!=null)return r;}return null;};
+   var logs=find((DependencyObject)shell.Content);Check(logs!=null&&logs.ActualWidth>80,"About has a button to download logs");logs.BringIntoView();}
+  else if(page=="Settings")typeof(Shell).GetMethod("SetSettingsOpen",Private).Invoke(shell,new object[]{true});
   else typeof(Shell).GetMethod("ShowPage",Private).Invoke(shell,new object[]{page});
   await Task.Delay(1200);
   var root=(FrameworkElement)shell.Content;int w=(int)root.ActualWidth,h=(int)root.ActualHeight;

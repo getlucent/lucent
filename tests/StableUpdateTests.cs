@@ -6,11 +6,11 @@ using System.Threading;
 using System.Diagnostics;
 using Lucent;
 #if OLD
-[assembly:System.Reflection.AssemblyVersion("1.1226.2.5")]
-[assembly:System.Reflection.AssemblyInformationalVersion("1.226.1")]
-#else
 [assembly:System.Reflection.AssemblyVersion("1.1226.2.6")]
 [assembly:System.Reflection.AssemblyInformationalVersion("1.0")]
+#else
+[assembly:System.Reflection.AssemblyVersion("1.1226.2.7")]
+[assembly:System.Reflection.AssemblyInformationalVersion("1.0.1")]
 #endif
 namespace Lucent { internal static class LegacyNames {internal const string SingleInstanceMutex="Local\\Lucent.Update.Fixture";} }
 class StableUpdateTests
@@ -59,6 +59,8 @@ class StableUpdateTests
             var labelCenter=label.TranslatePoint(new System.Windows.Point(label.ActualWidth/2,0),screen);
             Check(dots.Children.Count==3&&dots.IsVisible&&Math.Abs(labelCenter.X-center.X)<=1,
                 "Three dots beside the centered download label");
+            foreach(System.Windows.UIElement dot in dots.Children)
+                Check(dot.HasAnimatedProperties,"Dot moves (Windows animation effects "+(System.Windows.SystemParameters.ClientAreaAnimation?"on)":"off)"));
             var fill=(System.Windows.Controls.Border)bar.Children[1];
             bar.Report(50);screen.UpdateLayout();
             Check(Math.Abs(fill.ActualWidth-bar.ActualWidth/2)<=1&&bar.TranslatePoint(new System.Windows.Point(),screen).Y>label.TranslatePoint(new System.Windows.Point(),screen).Y+label.ActualHeight,"Half filled bar below label");
