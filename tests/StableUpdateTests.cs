@@ -6,11 +6,11 @@ using System.Threading;
 using System.Diagnostics;
 using Lucent;
 #if OLD
-[assembly:System.Reflection.AssemblyVersion("1.1226.2.6")]
-[assembly:System.Reflection.AssemblyInformationalVersion("1.0")]
-#else
 [assembly:System.Reflection.AssemblyVersion("1.1226.2.7")]
 [assembly:System.Reflection.AssemblyInformationalVersion("1.0.1")]
+#else
+[assembly:System.Reflection.AssemblyVersion("1.1226.2.8")]
+[assembly:System.Reflection.AssemblyInformationalVersion("1.0.2")]
 #endif
 namespace Lucent { internal static class LegacyNames {internal const string SingleInstanceMutex="Local\\Lucent.Update.Fixture";} }
 class StableUpdateTests

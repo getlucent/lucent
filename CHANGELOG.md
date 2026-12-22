@@ -2,6 +2,13 @@
 
 Get the [latest Windows installer](https://github.com/getlucent/lucent/releases/latest/download/Lucent-Setup.exe).
 
+## Lucent 1.0.2
+
+- Zoom stays centered on every scroll step, so your crosshair no longer moves while you zoom.
+- Crosshairs keep a more even shape while zoomed.
+- New Sharper zoom switch on the Zoom card. It sharpens the zoomed picture and moves smoothly between zoom levels. It uses more of your graphics card while zoomed, so it is off by default.
+- The Night Vision shortcut is now inside the Night Vision card.
+
 ## Lucent 1.0.1
 
 - If Lucent closes unexpectedly during a game, your display resolution comes back the next time it starts. App volumes come back too while the same audio app is still open.

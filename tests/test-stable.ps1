@@ -13,7 +13,7 @@ try{
   & "$fw/csc.exe" /nologo /target:exe /platform:x64 "/out:$variant.exe" "/define:UPDATE_TEST;$($variant.ToUpperInvariant())" /resource:test-public.xml,Lucent.UpdateKey /r:System.Web.Extensions.dll "/r:$fw\WPF\WindowsBase.dll" "/r:$fw\WPF\PresentationFramework.dll" "/r:$fw\WPF\PresentationCore.dll" "/r:$fw\System.Xaml.dll" *.cs
   if($LASTEXITCODE){throw "Compilation failed"}
  }
- $payload="lucent-stable-x64|1.1226.2.7|$((Get-Item new.exe).Length)|$((Get-FileHash new.exe).Hash)"
+ $payload="lucent-stable-x64|1.1226.2.8|$((Get-Item new.exe).Length)|$((Get-FileHash new.exe).Hash)"
  $sig=[Convert]::ToBase64String($rsa.SignData([Text.Encoding]::ASCII.GetBytes($payload),'SHA256'))
  [IO.File]::WriteAllText("$root/test.txt","$payload|$sig")
  .\old.exe local

@@ -622,7 +622,9 @@ class ModernUiTests
   Check(game.Look.Saturation==130&&shell.PanelVibrance==130,"Editing the running game's vibrance did not apply it");
   Call(shell,"ApplyDetectedGameProfile",new object[]{null});
   Check(shell.PanelVibrance==114&&shell.PanelProfile==priorLook.Name,"Exiting the game did not restore the previous look");
-  Check(prefs.Crosshair.Name==priorDesign,"Exiting did not restore the previous crosshair");
+  // This game has no crosshair of its own, so an edit made while it runs is kept.
+  Check(prefs.Crosshair.Name=="Temporary in-game edit","Exiting lost a crosshair edit made during the game");
+  prefs.Crosshair.Name=priorDesign;
   prefs.Profiles.Remove(priorLook);
   Call(shell,"LoadLook",prefs.Desktop,"Desktop");shell.UpdateLayout();
   var visibility=Visuals<ComboBox>(page).First(x=>automation(x)=="Crosshair for Test game");
@@ -1359,7 +1361,7 @@ class ModernUiTests
   // About: every button works in test mode without opening anything or touching the clipboard.
   Call(shell,"SelectSettingsCategory","About");shell.UpdateLayout();await Task.Delay(300);
   var about=(DependencyObject)content.Content;var words=Visuals<SmoothText>(about).Select(t=>t.Text).ToArray();Check(words.Contains("v"+Design.Version)&&words.Contains("lucent")&&words.Any(w=>w.StartsWith("Version "+Design.Version)),"About is missing its version");
-  var actions=Visuals<Button>(about).ToArray();Check(actions.Length==12&&words.Contains("Third-party notices"),"About should link to the current credits: "+actions.Length);foreach(var action in actions)action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Visuals<SmoothText>(about).Any(t=>t.Text=="Copied"),"Copy did not confirm");
+  var actions=Visuals<Button>(about).ToArray();Check(actions.Length==13&&words.Contains("Logs")&&words.Contains("Third-party notices"),"About should link to the current credits: "+actions.Length);foreach(var action in actions)action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));Check(Visuals<SmoothText>(about).Any(t=>t.Text=="Copied"),"Copy did not confirm");
   Call(shell,"SelectSettingsCategory","Appearance");Call(shell,"SetSettingsOpen",false);await Task.Delay(360);
  } static async Task CheckPlayerDock(Shell shell)
  {
